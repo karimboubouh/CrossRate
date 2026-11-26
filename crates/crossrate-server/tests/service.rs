@@ -559,6 +559,64 @@ async fn test_alert_requires_a_token_and_is_rate_limited() {
 }
 
 #[tokio::test]
+async fn push_token_registration_validates_platform_and_environment() {
+    let fixture = Fixture::new().await;
+    let (device, token) = fixture.db.create_device("phone").await.unwrap();
+    let state = AppState::new(
+        fixture.db.clone(),
+        Arc::new(FakeMarket { crossing: true }),
+        true,
+    );
+    let app = app(state);
+
+    let (status, _) = call(
+        &app,
+        Method::PUT,
+        "/v1/push-token",
+        Some(&token),
+        Some(json!({ "token": "apns-token", "platform": "ios" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "APNs env is required");
+
+    let (status, _) = call(
+        &app,
+        Method::PUT,
+        "/v1/push-token",
+        Some(&token),
+        Some(json!({
+            "token": "apns-token",
+            "platform": "ios",
+            "apnsEnvironment": "production"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let stored = fixture.db.load_push_token(&device.id).await.unwrap().unwrap();
+    assert_eq!(stored.platform, "ios");
+    assert_eq!(stored.apns_environment.as_deref(), Some("production"));
+    assert!(!stored.invalid);
+
+    let (status, body) = call(&app, Method::POST, "/v1/test-alert", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let event_id = body["eventId"].as_str().unwrap().to_string();
+
+    let due = fixture
+        .db
+        .due_push_events(now_ms() + 1_000, 10)
+        .await
+        .unwrap();
+    let event = due.iter().find(|event| event.id == event_id).unwrap();
+    assert_eq!(event.kind, "test_alert");
+    assert_eq!(event.token.as_ref().unwrap().platform, "ios");
+    assert_eq!(
+        event.token.as_ref().unwrap().apns_environment.as_deref(),
+        Some("production")
+    );
+}
+
+#[tokio::test]
 async fn health_is_public_and_contains_no_private_data() {
     let fixture = Fixture::new().await;
     let (_device, _token) = fixture.db.create_device("secret-label").await.unwrap();
