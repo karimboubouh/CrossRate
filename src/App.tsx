@@ -1,8 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { FiatInfo, LegSide, Settings, Snapshot } from "./types";
+import type {
+  ConnectionStatus,
+  FiatInfo,
+  LegSide,
+  MonitorHealth,
+  Platform,
+  Settings,
+  Snapshot,
+} from "./types";
 import { api } from "./lib/api";
 import { Dashboard } from "./components/Dashboard";
 import { SettingsPanel } from "./components/SettingsPanel";
+import { ConnectionScreen } from "./components/ConnectionScreen";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -19,6 +28,12 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [fiats, setFiats] = useState<FiatInfo[]>([]);
   const [version, setVersion] = useState<string>("");
+  const [platform, setPlatform] = useState<Platform | null>(null);
+  const [connection, setConnection] = useState<ConnectionStatus | null>(null);
+  const [health, setHealth] = useState<MonitorHealth | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const isMobile = platform === "ios" || platform === "android";
   const [view, setView] = useState<"dashboard" | "settings">(
     previewParams?.get("scenario") === "settings" ? "settings" : "dashboard",
   );
@@ -106,24 +121,6 @@ export default function App() {
     };
 
     setLoadError(null);
-    void Promise.all([
-      api.getSettings(),
-      api.getSnapshot(),
-      api.listFiats(),
-      api.getVersion().catch(() => ""),
-    ])
-      .then(([nextSettings, nextSnapshot, nextFiats, nextVersion]) => {
-        if (disposed) return;
-        adoptSettings(nextSettings);
-        if (nextSnapshot) adoptSnapshot(nextSnapshot);
-        setFiats(nextFiats);
-        setVersion(nextVersion);
-      })
-      .catch((err) => {
-        if (disposed) return;
-        setLoadError(err instanceof Error ? err.message : String(err));
-      });
-
     void api.onSnapshot((next) => adoptSnapshot(next)).then(track).catch(() => {});
     void api.onSettings((next) => adoptSettings(next)).then(track).catch(() => {});
     void api.onOpenSettings(() => setView("settings")).then(track).catch(() => {});
@@ -132,11 +129,100 @@ export default function App() {
       setError(null);
     }).then(track).catch(() => {});
 
+    void (async () => {
+      try {
+        const nextPlatform = await api.getPlatform();
+        if (disposed) return;
+        setPlatform(nextPlatform);
+
+        // Mobile: credentials come from Keychain/Keystore and the monitor lives
+        // on the server. Show connection setup before attempting any fetch.
+        if (nextPlatform !== "macos") {
+          const status = await api.getConnectionStatus();
+          if (disposed) return;
+          setConnection(status);
+          if (!status.configured) return;
+        }
+
+        const [nextSettings, nextSnapshot, nextFiats, nextVersion] =
+          await Promise.all([
+            api.getSettings(),
+            api.getSnapshot(),
+            api.listFiats(),
+            api.getVersion().catch(() => ""),
+          ]);
+        if (disposed) return;
+        adoptSettings(nextSettings);
+        if (nextSnapshot) adoptSnapshot(nextSnapshot);
+        setFiats(nextFiats);
+        setVersion(nextVersion);
+
+        if (nextPlatform !== "macos") {
+          const nextHealth = await api.getMonitorHealth().catch(() => null);
+          if (!disposed) setHealth(nextHealth);
+        }
+      } catch (err) {
+        if (!disposed) setLoadError(err instanceof Error ? err.message : String(err));
+      }
+    })();
+
     return () => {
       disposed = true;
       unlisteners.forEach((off) => off());
     };
   }, [adoptSettings, adoptSnapshot, reloadToken]);
+
+  // Mobile refresh loop: five seconds while the app is visible, stopped in the
+  // background, with an immediate fetch when it returns to the foreground.
+  useEffect(() => {
+    if (!isMobile || !connection?.configured) return;
+    let cancelled = false;
+    let inFlight = false;
+
+    const sync = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      try {
+        const [nextSnapshot, nextHealth, nextStatus] = await Promise.all([
+          api.getSnapshot(),
+          api.getMonitorHealth(),
+          api.getConnectionStatus(),
+        ]);
+        if (cancelled) return;
+        adoptSnapshot(nextSnapshot);
+        setHealth(nextHealth);
+        setConnection(nextStatus);
+      } catch (err) {
+        if (!cancelled) {
+          setHealth((previous) => ({
+            state: "offline",
+            revision: previous?.revision ?? 0,
+            lastPollMs: previous?.lastPollMs ?? null,
+            lastSuccessMs: previous?.lastSuccessMs ?? null,
+            nextPollMs: previous?.nextPollMs ?? null,
+            lastError: err instanceof Error ? err.message : String(err),
+            stale: true,
+          }));
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    void sync();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") void sync();
+    }, 5_000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void sync();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [isMobile, connection?.configured, adoptSnapshot]);
 
   // Re-render the footer's "updated Xs ago" without polling the backend.
   const [, forceTick] = useState(0);
@@ -149,7 +235,7 @@ export default function App() {
   // switches and error lines that the previous dependency-array timer missed.
   const lastHeight = useRef(0);
   useEffect(() => {
-    if (api.isMock) return;
+    if (isMobile || api.isMock) return;
     const panel = document.querySelector(".app");
     if (!panel) return;
 
@@ -172,7 +258,7 @@ export default function App() {
       observer.disconnect();
       if (timer) window.clearTimeout(timer);
     };
-  }, [settings !== null]);
+  }, [settings !== null, isMobile]);
 
   const handleSave = useCallback(
     async (next: Settings) => {
@@ -205,12 +291,20 @@ export default function App() {
           break;
         }
       }
+      if (isMobile) {
+        const [nextHealth, nextStatus] = await Promise.all([
+          api.getMonitorHealth().catch(() => null),
+          api.getConnectionStatus().catch(() => null),
+        ]);
+        setHealth(nextHealth);
+        if (nextStatus) setConnection(nextStatus);
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : "Refresh failed", "err");
     } finally {
       setRefreshing(false);
     }
-  }, [adoptSnapshot, showToast]);
+  }, [adoptSnapshot, showToast, isMobile]);
 
   const handleToggleFavorite = useCallback(
     async (side: LegSide, userNo: string) => {
@@ -247,6 +341,57 @@ export default function App() {
     [adoptSettings, showToast],
   );
 
+  const handleConnect = useCallback(async (baseUrl: string, token: string) => {
+    setConnecting(true);
+    setConnectError(null);
+    try {
+      const status = await api.connectServer(baseUrl, token);
+      setConnection(status);
+      if (status.configured) {
+        setSettings(null);
+        setSnapshot(null);
+        setReloadToken((value) => value + 1);
+      }
+    } catch (err) {
+      setConnectError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setConnecting(false);
+    }
+  }, []);
+
+  const handleDisconnect = useCallback(async () => {
+    try {
+      await api.disconnectServer();
+      setConnection({
+        configured: false,
+        connected: false,
+        baseUrl: null,
+        lastSuccessMs: null,
+        lastError: null,
+      });
+      setSettings(null);
+      setSnapshot(null);
+      setHealth(null);
+      setView("dashboard");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not disconnect", "err");
+    }
+  }, [showToast]);
+
+  // Before any settings exist, mobile either has no server configured or its
+  // first authenticated fetch failed (server unreachable).
+  if (isMobile && (!connection || !connection.configured || (loadError && !settings))) {
+    return (
+      <ConnectionScreen
+        initialUrl={connection?.baseUrl ?? undefined}
+        error={connectError ?? loadError ?? connection?.lastError ?? null}
+        connecting={connecting}
+        onConnect={(url, token) => void handleConnect(url, token)}
+        onDisconnect={connection?.configured ? () => void handleDisconnect() : undefined}
+      />
+    );
+  }
+
   if (loadError) {
     return (
       <div className="app">
@@ -277,7 +422,7 @@ export default function App() {
   }
 
   return (
-    <div className="app">
+    <div className={`app${isMobile ? " mobile" : ""}`}>
       {view === "dashboard" ? (
         <Dashboard
           snapshot={snapshot}
@@ -285,6 +430,8 @@ export default function App() {
           onOpenSettings={() => setView("settings")}
           onRefresh={() => void handleRefresh()}
           refreshing={refreshing}
+          isMobile={isMobile}
+          health={health}
           onToggleFavorite={(side, userNo) => void handleToggleFavorite(side, userNo)}
         />
       ) : (
@@ -294,6 +441,9 @@ export default function App() {
           saving={saving}
           error={error}
           version={version}
+          isMobile={isMobile}
+          health={health}
+          connection={connection}
           initialTab={previewParams?.get("tab") ?? undefined}
           onEdit={() => setError(null)}
           onSave={(next) => void handleSave(next)}
@@ -301,9 +451,10 @@ export default function App() {
             setError(null);
             setView("dashboard");
           }}
+          onDisconnect={() => void handleDisconnect()}
           onTest={(sound) => {
             void api
-              .testAlert(sound)
+              .testAlert(isMobile ? "Glass" : sound)
               .catch((err) =>
                 showToast(err instanceof Error ? err.message : "Test failed", "err"),
               );

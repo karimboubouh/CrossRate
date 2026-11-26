@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { LegView, Offer, Settings, Snapshot } from "../types";
+import type { LegView, MonitorHealth, Offer, Settings, Snapshot } from "../types";
 import { api } from "../lib/api";
 import {
   fmtAge,
@@ -103,12 +103,14 @@ function OfferRow({
   isBest,
   isFavorite,
   onToggleFavorite,
+  advertiserLink,
 }: {
   offer: Offer;
   rank: number;
   isBest: boolean;
   isFavorite: boolean;
   onToggleFavorite: () => void;
+  advertiserLink: boolean;
 }) {
   const classes = ["offer", isBest ? "best" : "", isFavorite ? "fav" : ""]
     .filter(Boolean)
@@ -120,13 +122,17 @@ function OfferRow({
   return (
     <div
       className={classes}
-      role="button"
-      tabIndex={0}
-      title={`Open ${offer.nickname} on Binance P2P`}
-      onClick={() => void api.openAdvertiser(offer.userNo)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") void api.openAdvertiser(offer.userNo);
-      }}
+      role={advertiserLink ? "button" : undefined}
+      tabIndex={advertiserLink ? 0 : undefined}
+      title={advertiserLink ? `Open ${offer.nickname} on Binance P2P` : undefined}
+      onClick={advertiserLink ? () => void api.openAdvertiser(offer.userNo) : undefined}
+      onKeyDown={
+        advertiserLink
+          ? (event) => {
+              if (event.key === "Enter" || event.key === " ") void api.openAdvertiser(offer.userNo);
+            }
+          : undefined
+      }
     >
       <span className="offer-rank num">{rank}</span>
       <span className="offer-main">
@@ -190,10 +196,12 @@ function OfferList({
   leg,
   favorites,
   onToggleFavorite,
+  advertiserLinks,
 }: {
   leg: LegView;
   favorites: string[];
   onToggleFavorite: (userNo: string) => void;
+  advertiserLinks: boolean;
 }) {
   if (leg.error) {
     return <div className="empty-block">{leg.error}</div>;
@@ -217,6 +225,7 @@ function OfferList({
           isBest={offer.advNo === leg.best?.advNo}
           isFavorite={offer.isFavorite || favorites.includes(offer.userNo)}
           onToggleFavorite={() => onToggleFavorite(offer.userNo)}
+          advertiserLink={advertiserLinks}
         />
       ))}
     </>
@@ -232,6 +241,8 @@ export function Dashboard({
   onRefresh,
   refreshing,
   onToggleFavorite,
+  isMobile = false,
+  health,
 }: {
   snapshot: Snapshot | null;
   settings: Settings;
@@ -239,10 +250,13 @@ export function Dashboard({
   onRefresh: () => void;
   refreshing: boolean;
   onToggleFavorite: (side: "buy" | "sell", userNo: string) => void;
+  isMobile?: boolean;
+  health?: MonitorHealth | null;
 }) {
   const [tab, setTab] = useState<"buy" | "sell">("buy");
 
-  const stale = snapshot?.stale ?? false;
+  const offline = isMobile && health?.state === "offline";
+  const stale = (snapshot?.stale ?? false) || offline;
   const alert = (snapshot?.alertActive ?? false) && !stale;
   const rateMet = snapshot?.rateMet ?? false;
   const noSize = rateMet && snapshot?.feasible && !snapshot.feasible.ok;
@@ -254,15 +268,17 @@ export function Dashboard({
       : noSize
         ? "status warn"
         : "status";
-  const statusText = stale
-    ? "Stale data"
-    : alert
-      ? "Alert active"
-      : noSize
-        ? "Rate met · no size"
-        : snapshot?.j == null
-          ? "No data"
-          : "Below threshold";
+  const statusText = offline
+    ? "Offline"
+    : stale
+      ? "Stale data"
+      : alert
+        ? "Alert active"
+        : noSize
+          ? "Rate met · no size"
+          : snapshot?.j == null
+            ? "No data"
+            : "Below threshold";
 
   // Quote the configured size, but never more than is actually tradable now.
   const wanted = settings.notifyAmount;
@@ -352,7 +368,23 @@ export function Dashboard({
         </div>
       </div>
 
-      {snapshot?.stale ? (
+      {offline ? (
+        <div className="banner warn">
+          <span className="banner-icon">!</span>
+          <span>
+            <b>Server unreachable.</b>{" "}
+            {snapshot
+              ? `Showing the last snapshot from ${new Date(snapshot.ts).toLocaleTimeString([], {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                })}.`
+              : "No cached snapshot is available yet."}{" "}
+            {health?.lastError ? `(${health.lastError})` : ""}
+          </span>
+        </div>
+      ) : null}
+
+      {snapshot?.stale && !offline ? (
         <div className="banner warn">
           <span className="banner-icon">!</span>
           <span>
@@ -448,6 +480,7 @@ export function Dashboard({
               leg={buyLeg}
               favorites={settings.favoriteBuyUsers}
               onToggleFavorite={(userNo) => onToggleFavorite("buy", userNo)}
+              advertiserLinks={!isMobile}
             />
           ) : null}
           {tab === "sell" && sellLeg ? (
@@ -455,22 +488,36 @@ export function Dashboard({
               leg={sellLeg}
               favorites={settings.favoriteSellUsers}
               onToggleFavorite={(userNo) => onToggleFavorite("sell", userNo)}
+              advertiserLinks={!isMobile}
             />
           ) : null}
           <div className="list-hint">
-            Prices refresh every {snapshot?.refreshSecs ?? settings.refreshSecs}s · tap an offer to
-            open it on Binance
+            {isMobile
+              ? `Monitor runs on your server · app refreshes every 5s · server polls every ${snapshot?.refreshSecs ?? settings.refreshSecs}s`
+              : `Prices refresh every ${snapshot?.refreshSecs ?? settings.refreshSecs}s · tap an offer to open it on Binance`}
           </div>
         </div>
       </div>
 
       <div className="footer">
         <span
-          className={`live-dot${snapshot?.error ? " err" : snapshot?.j != null ? "" : " off"}`}
-          title={snapshot?.error ? "Polling error" : "Live"}
+          className={`live-dot${offline || snapshot?.error ? " err" : snapshot?.j != null ? "" : " off"}`}
+          title={
+            offline
+              ? "Server unreachable"
+              : snapshot?.error
+                ? "Polling error"
+                : isMobile
+                  ? `Monitor ${health?.state ?? "waiting"}`
+                  : "Live"
+          }
         />
         <span>
-          {snapshot ? `updated ${fmtAge((Date.now() - snapshot.ts) / 1000)} ago` : "starting…"}
+          {snapshot
+            ? `updated ${fmtAge((Date.now() - snapshot.ts) / 1000)} ago`
+            : isMobile && health
+              ? `monitor ${health.state}`
+              : "starting…"}
         </span>
         <span className="spacer" />
         <span>{refreshing ? "refreshing…" : `every ${snapshot?.refreshSecs ?? settings.refreshSecs}s`}</span>

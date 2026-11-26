@@ -1,0 +1,28 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "identifier": "com.crossrate.mobile",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "CrossRate",
+        "width": 390,
+        "height": 844,
+        "resizable": true,
+        "decorations": true,
+        "transparent": false,
+        "visible": true,
+        "alwaysOnTop": false,
+        "skipTaskbar": false,
+        "shadow": false,
+        "focus": true,
+        "center": true
+      }
+    ]
+  },
+  "bundle": {
+    "android": {
+      "minSdkVersion": 29
+    }
+  }
+}

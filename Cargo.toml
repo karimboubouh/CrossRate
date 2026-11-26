@@ -3,6 +3,7 @@ members = [
     "crates/crossrate-core",
     "crates/crossrate-server",
     "src-tauri",
+    "src-tauri/plugins/crossrate-mobile",
 ]
 resolver = "2"
 

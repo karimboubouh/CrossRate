@@ -4,7 +4,23 @@ dist/
 .pnpm-cache/
 .cargo-home/
 src-tauri/target/
-src-tauri/gen/
+# Generated ACL schemas are recreated by the CLI; native projects are committed.
+src-tauri/gen/schemas/
+# Build outputs and local signing material (native .gitignore files also cover these)
+src-tauri/gen/apple/Externals/
+src-tauri/gen/apple/build/
+src-tauri/gen/apple/xcuserdata/
+src-tauri/gen/android/build/
+src-tauri/gen/android/app/build/
+src-tauri/gen/android/.gradle/
+src-tauri/gen/android/local.properties
+src-tauri/gen/android/.tauri/
+src-tauri/gen/android/tauri.settings.gradle
+**/*.jks
+**/*.keystore
+**/keystore.properties
+.env
+.env.*
 .DS_Store
 *.log
 .probe/

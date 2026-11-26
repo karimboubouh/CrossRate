@@ -1,0 +1,17 @@
+[package]
+name = "tauri-plugin-crossrate-mobile"
+version = "0.1.0"
+authors = ["CrossRate"]
+description = "CrossRate native mobile bridge: secure credentials and push registration"
+edition = "2021"
+rust-version = "1.77.2"
+links = "tauri-plugin-crossrate-mobile"
+
+[dependencies]
+tauri = { version = "2" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

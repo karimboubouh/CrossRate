@@ -19,11 +19,36 @@ pub fn client() -> reqwest::Client {
         reqwest::header::HeaderValue::from_static("application/json"),
     );
 
-    reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .connect_timeout(Duration::from_secs(10))
         .user_agent(USER_AGENT)
-        .default_headers(headers)
+        .default_headers(headers);
+    build_with_android_roots(builder)
         .build()
         .expect("could not build the HTTP client")
+}
+
+/// On Android, reqwest's `rustls` feature selects `rustls-platform-verifier`,
+/// whose global verifier is only usable after JNI initialization. Supplying a
+/// preconfigured client config with the web PKI roots avoids that panic and
+/// keeps certificate verification on.
+#[cfg(target_os = "android")]
+fn build_with_android_roots(
+    builder: reqwest::ClientBuilder,
+) -> reqwest::ClientBuilder {
+    let roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let tls = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    builder.use_preconfigured_tls(tls)
+}
+
+#[cfg(not(target_os = "android"))]
+fn build_with_android_roots(
+    builder: reqwest::ClientBuilder,
+) -> reqwest::ClientBuilder {
+    builder
 }

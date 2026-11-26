@@ -115,3 +115,23 @@ export interface FiatInfo {
   code: string;
   name: string;
 }
+
+export type Platform = "macos" | "ios" | "android";
+
+export interface ConnectionStatus {
+  configured: boolean;
+  connected: boolean;
+  baseUrl: string | null;
+  lastSuccessMs: number | null;
+  lastError: string | null;
+}
+
+export interface MonitorHealth {
+  state: "starting" | "polling" | "ok" | "error" | "revoked" | "offline" | "stopped" | string;
+  revision: number;
+  lastPollMs: number | null;
+  lastSuccessMs: number | null;
+  nextPollMs: number | null;
+  lastError: string | null;
+  stale: boolean;
+}

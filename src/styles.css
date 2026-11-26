@@ -1343,3 +1343,260 @@ html.preview[data-theme="dark"] .app {
   stroke: currentColor;
   opacity: 0.85;
 }
+
+/* ============================================================================
+   Mobile — iOS and Android use the same information hierarchy, but a normal
+   full-height application surface: opaque background, safe-area spacing,
+   touch-sized controls and keyboard-aware scrolling.
+   ========================================================================== */
+
+.app.mobile {
+  width: 100vw;
+  height: 100dvh;
+  min-height: 100dvh;
+  border-radius: 0;
+  background: var(--sheet);
+  padding-top: max(env(safe-area-inset-top), 24px);
+  padding-bottom: max(env(safe-area-inset-bottom), 12px);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+  overflow: hidden;
+}
+
+.app.mobile .header {
+  padding: 10px 16px 8px;
+}
+
+.app.mobile .brand {
+  font-size: 15px;
+}
+
+.app.mobile .hero {
+  padding-left: 16px;
+  padding-right: 16px;
+}
+
+.app.mobile .banner {
+  margin-left: 16px;
+  margin-right: 16px;
+}
+
+.app.mobile .legs {
+  padding-left: 16px;
+  padding-right: 16px;
+}
+
+.app.mobile .offers {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding-left: 12px;
+  padding-right: 12px;
+}
+
+.app.mobile .offer-scroll {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.app.mobile .offer {
+  min-height: 52px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.app.mobile .fav-btn {
+  width: 36px;
+  height: 36px;
+  opacity: 1;
+}
+
+.app.mobile .settings {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.app.mobile .settings-scroll {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 10px 16px 28px;
+}
+
+.app.mobile .settings-footer {
+  padding: 10px 16px;
+}
+
+.app.mobile .footer {
+  padding: 9px 16px;
+}
+
+.app.mobile .tabs {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.app.mobile .tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.app.mobile .icon-btn {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+}
+
+.app.mobile .btn {
+  min-height: 40px;
+  padding: 8px 14px;
+  font-size: 13px;
+}
+
+.app.mobile .btn.small {
+  min-height: 36px;
+  padding: 6px 12px;
+}
+
+.app.mobile .tab {
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.app.mobile .chip {
+  min-height: 36px;
+  padding: 6px 10px;
+}
+
+.app.mobile .input {
+  min-height: 44px;
+  font-size: 16px; /* prevents iOS Safari from zooming the form */
+  padding: 10px 12px;
+  text-align: left;
+}
+
+.app.mobile .field {
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+
+.app.mobile .currency-btn {
+  min-height: 64px;
+}
+
+.app.mobile .swap-btn {
+  width: 44px;
+  height: 44px;
+}
+
+.app.mobile .section-title {
+  font-size: 12px;
+}
+
+.app.mobile .server-value {
+  font-size: 12px;
+  color: var(--label-2);
+  text-align: right;
+  overflow-wrap: anywhere;
+  max-width: 62%;
+}
+
+/* Connection setup */
+
+.connect-screen {
+  display: flex;
+  justify-content: center;
+}
+
+.connect-scroll {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px 22px 28px;
+  overflow-y: auto;
+}
+
+.connect-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--label);
+}
+
+.connect-title {
+  margin: 4px 0 0;
+  font-size: 26px;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--label);
+}
+
+.connect-copy {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--label-2);
+}
+
+.connect-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 8px;
+}
+
+.connect-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--label-2);
+}
+
+.connect-hint {
+  line-height: 1.5;
+}
+
+.connect-hint code {
+  font-family: ui-monospace, "SF Mono", monospace;
+  font-size: 10.5px;
+  color: var(--label-2);
+  overflow-wrap: anywhere;
+}
+
+.connect-submit {
+  width: 100%;
+  min-height: 48px;
+  font-size: 15px;
+  margin-top: 4px;
+}
+
+.connect-disconnect {
+  min-height: 44px;
+}
+
+.connect-footnote {
+  margin-top: 10px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--label-3);
+  text-align: center;
+}
+
+.app.mobile .connect-field .input {
+  width: 100%;
+}

@@ -11,5 +11,11 @@ serde_json = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "webpki-roots"] }
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 
+# Android's rustls-platform-verifier requires explicit JNI initialization before
+# the first request. Pin the public web PKI roots for the monitor client instead.
+[target.'cfg(target_os = "android")'.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1"
+
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }

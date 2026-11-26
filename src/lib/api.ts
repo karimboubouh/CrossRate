@@ -7,7 +7,14 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { FiatInfo, Settings, Snapshot } from "../types";
+import type {
+  ConnectionStatus,
+  FiatInfo,
+  MonitorHealth,
+  Platform,
+  Settings,
+  Snapshot,
+} from "../types";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -43,6 +50,27 @@ export const api = {
 
   async getVersion(): Promise<string> {
     return invoke<string>("app_version");
+  },
+
+  async getPlatform(): Promise<Platform> {
+    if (!isTauri) return "macos";
+    return invoke<Platform>("get_platform");
+  },
+
+  async getConnectionStatus(): Promise<ConnectionStatus> {
+    return invoke<ConnectionStatus>("get_connection_status");
+  },
+
+  async connectServer(baseUrl: string, token: string): Promise<ConnectionStatus> {
+    return invoke<ConnectionStatus>("connect_server", { baseUrl, token });
+  },
+
+  async disconnectServer(): Promise<void> {
+    await invoke("disconnect_server");
+  },
+
+  async getMonitorHealth(): Promise<MonitorHealth | null> {
+    return invoke<MonitorHealth | null>("get_monitor_health");
   },
 
   async listFiats(): Promise<FiatInfo[]> {

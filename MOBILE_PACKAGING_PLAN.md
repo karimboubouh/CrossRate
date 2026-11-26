@@ -228,6 +228,38 @@ android:build → tauri android build --apk --target aarch64
 
 The installed CLI supports these release flags. Configure iOS Release Testing export for registered-device distribution and verify the resulting provisioning profile. [Apple device distribution](https://developer.apple.com/documentation/xcode/distributing-apps-to-your-development-devices)
 
+**Milestone 3 status — complete for build infrastructure; signing blocked (2026-11-26).**
+
+- Root workspace now includes the Tauri host, core, server and the local mobile plugin.
+- `tauri.conf.json` holds shared settings only. Desktop window/popover/DMG settings moved to `tauri.macos.conf.json`; mobile windows are visible, opaque, non-floating and full-height in `tauri.ios.conf.json` / `tauri.android.conf.json`. `macOSPrivateApi` stays in the base config because Tauri's build-script allowlist validates the `tauri` feature against every platform config; it is inert on iOS/Android.
+- Mobile identifiers are `com.crossrate.mobile` (Gradle namespace/applicationId and Xcode `PRODUCT_BUNDLE_IDENTIFIER`); the desktop identifier remains `com.crossrate.desktop`.
+- `LSUIElement` moved from `Info.plist` to `Info.macos.plist` and is referenced only by the macOS bundle config. The generated iOS plist contains no `LSUIElement`.
+- Capabilities: `default.json` is scoped to macOS with hide/drag/tray-era window permissions; `mobile.json` is scoped to `["iOS","android"]` with only `core:default`, `notification:default` and the local secure-storage plugin permission.
+- Tray, autostart, vibrancy, AppKit, `RunEvent::Reopen`, popover auto-hide and macOS process commands are compiled only for desktop/macOS. `main.rs` stays a thin passthrough and `run()` carries `#[cfg_attr(mobile, tauri::mobile_entry_point)]`.
+- Vite honors `TAURI_DEV_HOST` (host + HMR 1421) and ignores `src-tauri`; the mobile CSP allows LAN dev origins. `devUrl` is `http://localhost:1420`.
+- Scripts match the plan (`ios:dev`, `ios:build`, `android:dev`, `android:build`); CLI 2.12.6 supports `--export-method release-testing`, `--target`, `--apk` and the mobile targets.
+- `src-tauri/gen/schemas/` stays ignored; `gen/apple` and `gen/android` are committed, relying on their generated `.gitignore` files plus root ignores for keystores, local properties, `Externals`, Gradle/CocoaPods build output and generated Tauri assets.
+- Rust targets installed: `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios`, `aarch64-linux-android`, `x86_64-linux-android`, plus the extra Android ABIs the CLI installed.
+- Android also disables reqwest's uninitialized `rustls-platform-verifier` on that platform by installing web PKI roots into a preconfigured rustls config; without this the app would panic when building its HTTP client.
+
+Verification:
+
+```text
+pnpm build                                                   passes
+cargo check -p crossrate --target aarch64-apple-ios          passes
+cargo check -p crossrate --target aarch64-linux-android      passes
+pnpm tauri android build --debug --apk --target aarch64     succeeds
+  app-universal-debug.apk: package com.crossrate.mobile, minSdk 29,
+  arm64-v8a, V2 Android Debug signature
+adb install + am start                                      installs and launches
+  no FATAL/panic in logcat; visible opaque full-screen surface
+  screenshot: dashboard renders with safe-area spacing
+pnpm tauri ios build --debug --target aarch64 --no-sign     builds unsigned IPA
+  com.crossrate.mobile, arm64, empty signing identity
+```
+
+Blockers: **Apple Developer membership, Team ID, provisioning and a registered iPhone are unavailable**, so no signed installable IPA exists. **No physical Android/iPhone was available**; emulator verification only. The iOS simulator runtime mismatch is recorded under Milestone 4.
+
 ### Milestone 4 — Connect the mobile interface
 
 Retain the existing dashboard and settings components with platform-aware behavior.
@@ -247,6 +279,55 @@ Retain the existing dashboard and settings components with platform-aware behavi
 - Android Back closes settings or pickers before leaving the main screen.
 
 **Acceptance:** Both native applications display real server data, retain credentials after relaunch, and edit independent monitoring configurations.
+
+**Milestone 4 status — implemented; Android acceptance verified, iOS runtime verification pending (2026-11-26).**
+
+Implementation:
+
+- Mobile transport in `src-tauri/src/remote.rs`; the existing frontend API command names (`get_settings`, `get_snapshot`, `save_settings`, `refresh_now`, `discover_pay_methods`, `test_alert`) now dispatch to the server on iOS/Android and to local state on macOS. The bearer token is never returned to JavaScript or written to the settings file.
+- Local native plugin `tauri-plugin-crossrate-mobile`: iOS Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) and Android Keystore-backed `EncryptedSharedPreferences`. Rust-to-native calls verified at runtime on Android; the Swift implementation is linked into the unsigned iOS archive.
+- First-run `ConnectionScreen`: HTTPS URL (plain HTTP allowed only for localhost / 10.0.2.2 development), device token, connect failure detail, and disconnect.
+- Settings remain server-authoritative. Saves carry the revision; the UI keeps unsaved edits when the server rejects or is unreachable. Theme and sound choice remain local; the remote settings type excludes them.
+- Mobile refresh runs every 5 s only while the document is visible, stops in the background, and refreshes immediately on return. Cached snapshots keep their original timestamp; an outage shows `Offline`, the cached snapshot time, and the server error.
+- `Dashboard`/`SettingsPanel` are platform-aware: Mac menu-bar badge, sound picker, launch-at-login and advertiser links are hidden on mobile; notification sound is a single toggle; a Server section shows URL, monitor state/revision, last data and Disconnect.
+- Android Back is intercepted in settings: picker closes first, then settings, then normal platform behaviour on the dashboard.
+- Mobile layout: opaque full-height surface, safe-area top/bottom, 44 px form controls, 16 px inputs, touch-sized buttons, scrollable settings with a fixed footer.
+
+Verification (Android arm64 emulator, API 36, real service on the host):
+
+```text
+Debug APK: com.crossrate.mobile, minSdk 29, arm64-v8a, debug-signed, installed.
+First launch: ConnectionScreen, no crash, Keychain/Keystore plugin secure_get called.
+Connected through http://10.0.2.2:18080 with a real device token:
+  dashboard showed live AED→MAD data (j=2.911, alert active, real offers)
+  server secure_set succeeded; plugin stored an encrypted prefs file
+Cold relaunch (force-stop + start): dashboard opened directly, secure_get restored
+  credentials; no connection screen and no crash.
+Settings screen: Mac-only controls absent; Server section shows URL, polling/rev 1,
+  last data and Disconnect.
+Save round trip: toggled notification sound → server revision 1→2 and
+  alertSound=false; toggled back → revision 3 and alertSound=true.
+Android Back in settings: returns to dashboard; app remains resumed.
+Server stopped: status "Offline", warning names the cached snapshot time
+  ("09:17 AM") and still shows it with its original timestamp.
+Server restarted: recovered automatically within the 5 s loop.
+```
+
+iOS:
+
+```text
+cargo check -p crossrate --target aarch64-apple-ios   passes
+tauri ios build --target aarch64 --no-sign             builds CrossRate.ipa
+  bundle id com.crossrate.mobile, architectures [arm64], SigningIdentity ""
+  binary contains CrossrateMobilePlugin / secure_set / secure_get / secure_delete
+```
+
+iOS limitations/blockers:
+
+- The generated IPA above is an **unsigned archive fragment**, not an installable build.
+- Simulator UI/keychain verification is pending: Xcode has the 27.2 SDK but only an iOS 26.5 simulator runtime, so `tauri ios build --target aarch64-sim` cannot archive. An iOS 27.2 simulator runtime download is required (8.3 GB); disk space was freed and the download was restarted. If it remains unavailable, this is an environment blocker rather than an app-code failure.
+- Apple membership/Team ID/provisioning/APNs credentials and a physical iPhone remain unavailable, so no signed IPA or physical push can be claimed.
+
 
 ### Milestone 5 — Implement remote notifications
 

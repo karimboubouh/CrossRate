@@ -1,0 +1,11 @@
+{
+  "identifier": "mobile",
+  "description": "Capabilities for the CrossRate iOS and Android app: no tray, window hiding, dragging or desktop quit controls",
+  "platforms": ["iOS", "android"],
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "notification:default",
+    "crossrate-mobile:default"
+  ]
+}

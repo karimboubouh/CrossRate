@@ -1,7 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
-import type { FiatInfo, LegSide, PublisherFilter, Settings, SideFilters } from "../types";
+import { onBackButtonPress } from "@tauri-apps/api/app";
+import type {
+  ConnectionStatus,
+  FiatInfo,
+  LegSide,
+  MonitorHealth,
+  PublisherFilter,
+  Settings,
+  SideFilters,
+} from "../types";
 import { api, SOUNDS } from "../lib/api";
-import { prettyPayType } from "../lib/format";
+import { fmtAge, prettyPayType } from "../lib/format";
 import { FiatPicker } from "./FiatPicker";
 import { Field, NumField, Section, Segmented, Toggle } from "./ui";
 import { ArrowRightIcon, BackIcon, SwapIcon } from "./icons";
@@ -178,6 +187,10 @@ export function SettingsPanel({
   initialTab,
   onEdit,
   version,
+  isMobile = false,
+  health,
+  connection,
+  onDisconnect,
 }: {
   settings: Settings;
   fiats: FiatInfo[];
@@ -189,6 +202,10 @@ export function SettingsPanel({
   initialTab?: string;
   onEdit?: () => void;
   version?: string;
+  isMobile?: boolean;
+  health?: MonitorHealth | null;
+  connection?: ConnectionStatus | null;
+  onDisconnect?: () => void;
 }) {
   const startTab: Tab = TABS.some((item) => item.id === initialTab)
     ? (initialTab as Tab)
@@ -206,6 +223,27 @@ export function SettingsPanel({
   useEffect(() => {
     setDraft(settings);
   }, [settings]);
+
+  // Android Back closes the currency picker first, then settings. The main
+  // screen keeps the platform's normal back-to-exit behaviour.
+  useEffect(() => {
+    if (!isMobile) return;
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void onBackButtonPress(() => {
+      if (picking) setPicking(null);
+      else onClose();
+    })
+      .then((listener) => {
+        if (cancelled) listener.unregister();
+        else unlisten = () => void listener.unregister();
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [isMobile, picking, onClose]);
 
   // Discover the payment methods that actually exist for these currencies.
   useEffect(() => {
@@ -380,7 +418,10 @@ export function SettingsPanel({
             </Section>
 
             <Section title="Appearance">
-              <Field label="Theme" hint="System follows your macOS appearance">
+              <Field
+                label="Theme"
+                hint={isMobile ? "System follows your device appearance" : "System follows your macOS appearance"}
+              >
                 <Segmented
                   value={draft.theme}
                   options={[
@@ -454,7 +495,10 @@ export function SettingsPanel({
             </div>
 
             <Section title="Favorite users">
-              <Field label={`Buy-side favorites · ${draft.fiatA}`} hint="Star an offer in the popup to add it">
+              <Field
+                label={`Buy-side favorites · ${draft.fiatA}`}
+                hint={isMobile ? "Star an offer in the list to add it" : "Star an offer in the popup to add it"}
+              >
                 <button type="button" className="btn ghost small" onClick={() => clearFavorites("buy")}>
                   {draft.favoriteBuyUsers.length} · clear
                 </button>
@@ -500,12 +544,14 @@ export function SettingsPanel({
                   onChange={(alertNotification) => patch({ alertNotification })}
                 />
               </Field>
-              <Field label="Sound">
+              <Field label={isMobile ? "Notification sound" : "Sound"}>
                 <Toggle on={draft.alertSound} onChange={(alertSound) => patch({ alertSound })} />
               </Field>
-              <Field label="Menu bar badge" hint="Green icon + live rate in the bar">
-                <Toggle on={draft.alertBadge} onChange={(alertBadge) => patch({ alertBadge })} />
-              </Field>
+              {!isMobile ? (
+                <Field label="Menu bar badge" hint="Green icon + live rate in the bar">
+                  <Toggle on={draft.alertBadge} onChange={(alertBadge) => patch({ alertBadge })} />
+                </Field>
+              ) : null}
             </Section>
 
             <Section title="Alert trade size">
@@ -523,44 +569,87 @@ export function SettingsPanel({
               </Field>
             </Section>
 
-            <Section title="Sound">
-              <Field label="Alert sound">
-                <select
-                  className="input wide"
-                  value={draft.soundName}
-                  onChange={(event) => patch({ soundName: event.target.value })}
-                  style={{ textAlign: "left" }}
-                >
-                  {SOUNDS.map((sound) => (
-                    <option key={sound} value={sound}>
-                      {sound}
-                    </option>
-                  ))}
-                </select>
-              </Field>
-              <Field label="Preview" hint="Plays the selected sound">
-                <button
-                  type="button"
-                  className="btn ghost small"
-                  onClick={() => onTest(draft.soundName)}
-                >
-                  Test alert
-                </button>
-              </Field>
-            </Section>
+            {!isMobile ? (
+              <Section title="Sound">
+                <Field label="Alert sound">
+                  <select
+                    className="input wide"
+                    value={draft.soundName}
+                    onChange={(event) => patch({ soundName: event.target.value })}
+                    style={{ textAlign: "left" }}
+                  >
+                    {SOUNDS.map((sound) => (
+                      <option key={sound} value={sound}>
+                        {sound}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Preview" hint="Plays the selected sound">
+                  <button
+                    type="button"
+                    className="btn ghost small"
+                    onClick={() => onTest(draft.soundName)}
+                  >
+                    Test alert
+                  </button>
+                </Field>
+              </Section>
+            ) : (
+              <Section title="Test">
+                <Field label="Test notification" hint="Delivered through your server">
+                  <button type="button" className="btn ghost small" onClick={() => onTest("Glass")}>
+                    Send test alert
+                  </button>
+                </Field>
+              </Section>
+            )}
 
             <Section title="Behaviour">
-              <Field label="Launch at login" hint="Start monitoring automatically">
-                <Toggle
-                  on={draft.launchAtLogin}
-                  onChange={(launchAtLogin) => patch({ launchAtLogin })}
-                />
-              </Field>
+              {!isMobile ? (
+                <Field label="Launch at login" hint="Start monitoring automatically">
+                  <Toggle
+                    on={draft.launchAtLogin}
+                    onChange={(launchAtLogin) => patch({ launchAtLogin })}
+                  />
+                </Field>
+              ) : null}
               <div className="field-hint" style={{ paddingTop: 6 }}>
                 Alerts fire once when the cross rate crosses above R, then stay quiet
                 until it drops below R again.
               </div>
             </Section>
+
+            {isMobile ? (
+              <Section title="Server">
+                <Field label="Monitor URL">
+                  <span className="server-value num">{connection?.baseUrl ?? "not connected"}</span>
+                </Field>
+                <Field label="Monitor state">
+                  <span className="server-value">
+                    {health?.state ?? "waiting"}
+                    {health?.revision ? ` · rev ${health.revision}` : ""}
+                  </span>
+                </Field>
+                <Field label="Last data" hint={health?.lastError ?? undefined}>
+                  <span className="server-value">
+                    {health?.lastSuccessMs
+                      ? `${fmtAge((Date.now() - health.lastSuccessMs) / 1000)} ago`
+                      : "—"}
+                  </span>
+                </Field>
+                <Field label="Connection" hint="The token stays in Keychain / Keystore on this phone">
+                  <button
+                    type="button"
+                    className="btn ghost small"
+                    onClick={onDisconnect}
+                    disabled={!onDisconnect}
+                  >
+                    Disconnect
+                  </button>
+                </Field>
+              </Section>
+            ) : null}
           </>
         ) : null}
 

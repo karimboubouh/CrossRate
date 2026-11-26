@@ -1,10 +1,12 @@
 //! Host-only helpers. Formatting lives in `crossrate-core`; this module adds
 //! diagnostics that belong to the desktop process.
 
+#[cfg(desktop)]
 pub use crossrate_core::util::*;
 
 /// Diagnostic line on stderr, enabled with `CROSSRATE_LOG=1`. Finder-launched
 /// apps have no terminal, so this stays opt-in and never writes to disk.
+#[cfg(desktop)]
 pub fn log_line(message: &str) {
     if std::env::var("CROSSRATE_LOG").is_ok() {
         eprintln!("[crossrate] {message}");

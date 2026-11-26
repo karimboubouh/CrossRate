@@ -3,6 +3,7 @@
 
 use crate::alerts;
 use crate::state::AppState;
+#[cfg(desktop)]
 use crate::tray;
 use crate::util::{log_line, now_ms};
 use crossrate_core::alert::alert_text;
@@ -18,13 +19,16 @@ pub async fn run(app: AppHandle) {
     let mut consecutive_failures: u32 = 0;
     // One-off diagnostics: where the status item actually sits.
     tokio::time::sleep(Duration::from_millis(1_200)).await;
-    if let Some(rect) = tray::rect(&app) {
-        log_line(&format!(
-            "status item rect: pos={:?} size={:?}",
-            rect.position, rect.size
-        ));
-    } else {
-        log_line("status item rect unavailable");
+    #[cfg(desktop)]
+    {
+        if let Some(rect) = tray::rect(&app) {
+            log_line(&format!(
+                "status item rect: pos={:?} size={:?}",
+                rect.position, rect.size
+            ));
+        } else {
+            log_line("status item rect unavailable");
+        }
     }
 
     loop {
@@ -101,6 +105,7 @@ pub async fn run(app: AppHandle) {
 
         *state.snapshot.write().await = Some(snapshot.clone());
         let _ = app.emit(SNAPSHOT_EVENT, &snapshot);
+        #[cfg(desktop)]
         tray::update(&app, &snapshot);
 
         log_line(&summarize(&snapshot));

@@ -1,7 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capabilities for the CrossRate menu bar popup",
+  "description": "Capabilities for the CrossRate macOS menu bar popup",
+  "platforms": ["macOS"],
   "windows": ["main"],
   "permissions": [
     "core:default",

@@ -896,6 +896,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
+ "tauri-plugin-crossrate-mobile",
  "tauri-plugin-notification",
  "thiserror 2.0.21",
  "tokio",
@@ -907,9 +908,11 @@ name = "crossrate-core"
 version = "0.1.2"
 dependencies = [
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -5083,6 +5086,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bce56ceb0a99b8ab5eebc977ba9ffc62391b862648cb9ab76fc8bc7231b8f7e2"
 dependencies = [
  "auto-launch",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "tauri-plugin-crossrate-mobile"
+version = "0.1.0"
+dependencies = [
  "serde",
  "serde_json",
  "tauri",
