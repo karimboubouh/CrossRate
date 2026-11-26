@@ -20,3 +20,6 @@ shot-*.png
 # local run/preview artifacts
 .runstate/
 CrossRate-*.zip
+
+# Cargo workspace build output
+/target/

@@ -1,8 +1,8 @@
 //! Menu bar item: live cross-rate title, alert icon and the context menu.
 
-use crate::model::Snapshot;
 use crate::state::AppState;
 use crate::util::fmt_rate;
+use crossrate_core::model::Snapshot;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};

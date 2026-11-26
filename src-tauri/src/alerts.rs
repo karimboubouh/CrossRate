@@ -1,6 +1,6 @@
 //! Native notifications and alert sounds.
 
-use crate::model::SOUNDS;
+use crossrate_core::model::SOUNDS;
 use tauri::AppHandle;
 
 pub fn play_sound(name: &str) {

@@ -1,21 +1,11 @@
 //! Process-wide state shared by the polling engine and the IPC commands.
 
-use crate::fx::FxState;
-use crate::model::{Settings, Snapshot};
+use crossrate_core::engine::AlertState;
+use crossrate_core::fx::FxState;
+use crossrate_core::model::{Settings, Snapshot};
 use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
-use std::time::Duration;
 use tokio::sync::{Mutex, Notify, RwLock};
-
-pub const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
-
-/// Alert bookkeeping so we notify once per crossing.
-#[derive(Debug, Default)]
-pub struct AlertRuntime {
-    pub active: bool,
-    pub since: Option<i64>,
-    pub count: u32,
-}
 
 pub struct AppState {
     pub settings: RwLock<Settings>,
@@ -25,7 +15,7 @@ pub struct AppState {
     /// Wakes the polling loop immediately (manual refresh / settings change).
     pub wake: Notify,
     pub fx: RwLock<FxState>,
-    pub alert: Mutex<AlertRuntime>,
+    pub alert: Mutex<AlertState>,
     /// Serialises settings writes so concurrent saves cannot interleave.
     pub save_lock: Mutex<()>,
     /// When the popup last hid itself because it lost focus (ms since epoch).
@@ -43,32 +33,14 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(settings: Settings) -> Self {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(
-            reqwest::header::ORIGIN,
-            reqwest::header::HeaderValue::from_static("https://p2p.binance.com"),
-        );
-        headers.insert(
-            reqwest::header::ACCEPT,
-            reqwest::header::HeaderValue::from_static("application/json"),
-        );
-
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .connect_timeout(Duration::from_secs(10))
-            .user_agent(USER_AGENT)
-            .default_headers(headers)
-            .build()
-            .expect("could not build the HTTP client");
-
         Self {
             settings: RwLock::new(settings),
             settings_rev: AtomicU64::new(1),
             snapshot: RwLock::new(None),
-            http,
+            http: crossrate_core::http::client(),
             wake: Notify::new(),
             fx: RwLock::new(FxState::default()),
-            alert: Mutex::new(AlertRuntime::default()),
+            alert: Mutex::new(AlertState::default()),
             save_lock: Mutex::new(()),
             last_hidden_ms: std::sync::atomic::AtomicI64::new(0),
             last_shown_ms: std::sync::atomic::AtomicI64::new(0),

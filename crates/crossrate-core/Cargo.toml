@@ -1,0 +1,15 @@
+[package]
+name = "crossrate-core"
+version = "0.1.2"
+description = "Framework-independent CrossRate market engine"
+edition = "2021"
+rust-version = "1.77.2"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "webpki-roots"] }
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }

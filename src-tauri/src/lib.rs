@@ -2,12 +2,8 @@
 
 mod alerts;
 mod appearance;
-mod binance;
 mod commands;
 mod engine;
-mod filters;
-mod fx;
-mod model;
 mod settings;
 mod state;
 mod tray;

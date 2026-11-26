@@ -1,6 +1,6 @@
 //! Reading and writing the settings JSON file.
 
-use crate::model::Settings;
+use crossrate_core::model::Settings;
 use std::fs;
 use std::path::PathBuf;
 use tauri::Manager;
@@ -38,10 +38,10 @@ fn repair(mut settings: Settings) -> Settings {
         return settings;
     }
 
-    if crate::model::normalize_fiat(&settings.fiat_a).is_none() {
+    if crossrate_core::model::normalize_fiat(&settings.fiat_a).is_none() {
         settings.fiat_a = "AED".to_string();
     }
-    if crate::model::normalize_fiat(&settings.fiat_b).is_none() {
+    if crossrate_core::model::normalize_fiat(&settings.fiat_b).is_none() {
         settings.fiat_b = "MAD".to_string();
     }
     if settings.fiat_a == settings.fiat_b {

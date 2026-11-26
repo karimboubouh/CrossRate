@@ -159,7 +159,7 @@ impl PublisherFilter {
 }
 
 /// Server- and client-side filters applied to one leg of the trade.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SideFilters {
     pub publisher: PublisherFilter,
@@ -333,6 +333,94 @@ impl Settings {
     }
 }
 
+/// The subset of settings a phone controls on its server monitor.
+///
+/// Theme, menu-bar badge, launch-at-login and the macOS sound name stay local to
+/// each installation. Notifications on the phone are a single on/off switch.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RemoteSettings {
+    pub fiat_a: String,
+    pub fiat_b: String,
+    pub threshold: f64,
+    pub refresh_secs: u64,
+    pub buy_min_amount: f64,
+    pub buy_max_amount: f64,
+    pub sell_min_amount: f64,
+    pub sell_max_amount: f64,
+    pub buy_filters: SideFilters,
+    pub sell_filters: SideFilters,
+    pub favorite_buy_users: Vec<String>,
+    pub favorite_sell_users: Vec<String>,
+    pub alert_notification: bool,
+    pub alert_sound: bool,
+    pub notify_amount: f64,
+    pub mid_override: Option<f64>,
+    pub outlier_pct: f64,
+}
+
+impl Default for RemoteSettings {
+    fn default() -> Self {
+        Self::from(&Settings::default())
+    }
+}
+
+impl From<&Settings> for RemoteSettings {
+    fn from(settings: &Settings) -> Self {
+        Self {
+            fiat_a: settings.fiat_a.clone(),
+            fiat_b: settings.fiat_b.clone(),
+            threshold: settings.threshold,
+            refresh_secs: settings.refresh_secs,
+            buy_min_amount: settings.buy_min_amount,
+            buy_max_amount: settings.buy_max_amount,
+            sell_min_amount: settings.sell_min_amount,
+            sell_max_amount: settings.sell_max_amount,
+            buy_filters: settings.buy_filters.clone(),
+            sell_filters: settings.sell_filters.clone(),
+            favorite_buy_users: settings.favorite_buy_users.clone(),
+            favorite_sell_users: settings.favorite_sell_users.clone(),
+            alert_notification: settings.alert_notification,
+            alert_sound: settings.alert_sound,
+            notify_amount: settings.notify_amount,
+            mid_override: settings.mid_override,
+            outlier_pct: settings.outlier_pct,
+        }
+    }
+}
+
+impl RemoteSettings {
+    /// Copy the remote fields over a base (desktop) configuration, leaving
+    /// local-only fields such as theme and sound name untouched.
+    pub fn apply_to(&self, base: &Settings) -> Settings {
+        let mut settings = base.clone();
+        settings.fiat_a = self.fiat_a.clone();
+        settings.fiat_b = self.fiat_b.clone();
+        settings.threshold = self.threshold;
+        settings.refresh_secs = self.refresh_secs;
+        settings.buy_min_amount = self.buy_min_amount;
+        settings.buy_max_amount = self.buy_max_amount;
+        settings.sell_min_amount = self.sell_min_amount;
+        settings.sell_max_amount = self.sell_max_amount;
+        settings.buy_filters = self.buy_filters.clone();
+        settings.sell_filters = self.sell_filters.clone();
+        settings.favorite_buy_users = self.favorite_buy_users.clone();
+        settings.favorite_sell_users = self.favorite_sell_users.clone();
+        settings.alert_notification = self.alert_notification;
+        settings.alert_sound = self.alert_sound;
+        settings.notify_amount = self.notify_amount;
+        settings.mid_override = self.mid_override;
+        settings.outlier_pct = self.outlier_pct;
+        settings
+    }
+
+    /// Validate by applying to defaults, so server-side checks match the
+    /// desktop's `Settings::validate` exactly.
+    pub fn validate(self) -> Result<Settings, String> {
+        self.apply_to(&Settings::default()).validate()
+    }
+}
+
 pub fn normalize_fiat(raw: &str) -> Option<String> {
     let code = raw.trim().to_ascii_uppercase();
     if code.len() == 3 && code.chars().all(|c| c.is_ascii_alphabetic()) {
@@ -473,3 +561,97 @@ pub fn fiat_list() -> Vec<FiatInfo> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Desktop settings files are JSON with these exact camelCase keys. Moving
+    /// the type into the core must not silently rename or drop fields.
+    #[test]
+    fn settings_json_shape_is_stable() {
+        let value = serde_json::to_value(Settings::default()).unwrap();
+        let mut keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "alertBadge",
+                "alertNotification",
+                "alertSound",
+                "buyFilters",
+                "buyMaxAmount",
+                "buyMinAmount",
+                "favoriteBuyUsers",
+                "favoriteSellUsers",
+                "fiatA",
+                "fiatB",
+                "launchAtLogin",
+                "midOverride",
+                "notifyAmount",
+                "outlierPct",
+                "refreshSecs",
+                "sellFilters",
+                "sellMaxAmount",
+                "sellMinAmount",
+                "soundName",
+                "theme",
+                "threshold",
+            ]
+        );
+        assert_eq!(value["fiatA"], "AED");
+        assert_eq!(value["fiatB"], "MAD");
+        assert_eq!(value["buyFilters"]["minCompletionRate"], 0.9);
+    }
+
+    #[test]
+    fn remote_settings_exclude_local_controls() {
+        let value = serde_json::to_value(RemoteSettings::default()).unwrap();
+        let object = value.as_object().unwrap();
+        for local in [
+            "theme",
+            "launchAtLogin",
+            "soundName",
+            "alertBadge",
+        ] {
+            assert!(!object.contains_key(local), "{local} must stay local");
+        }
+        assert!(object.contains_key("alertNotification"));
+        assert!(object.contains_key("alertSound"));
+        assert!(object.contains_key("midOverride"));
+
+        // Round-tripping preserves the local fields on the host.
+        let base = Settings {
+            theme: "dark".into(),
+            sound_name: "Hero".into(),
+            launch_at_login: true,
+            ..Settings::default()
+        };
+        let remote = RemoteSettings {
+            threshold: 3.1,
+            fiat_b: "USD".into(),
+            ..RemoteSettings::default()
+        };
+        let applied = remote.apply_to(&base);
+        assert_eq!(applied.theme, "dark");
+        assert_eq!(applied.sound_name, "Hero");
+        assert!(applied.launch_at_login);
+        assert_eq!(applied.threshold, 3.1);
+        assert_eq!(applied.fiat_b, "USD");
+    }
+
+    #[test]
+    fn remote_settings_use_the_same_validation() {
+        let bad = RemoteSettings {
+            fiat_a: "AED".into(),
+            fiat_b: "AED".into(),
+            ..RemoteSettings::default()
+        };
+        assert!(bad.validate().is_err());
+
+        let good = RemoteSettings::default().validate().unwrap();
+        assert_eq!(good.fiat_a, "AED");
+        assert_eq!(good.fiat_b, "MAD");
+    }
+}
+

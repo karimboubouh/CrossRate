@@ -1,9 +1,9 @@
 //! IPC commands exposed to the React frontend.
 
-use crate::model::*;
 use crate::settings as settings_store;
 use crate::state::AppState;
-use crate::util::now_ms;
+use crossrate_core::model::*;
+use crossrate_core::util::now_ms;
 use tauri::{AppHandle, Emitter, State};
 
 #[tauri::command]
@@ -52,7 +52,7 @@ pub async fn save_settings(
     }
 
     if mid_changed {
-        *state.fx.write().await = crate::fx::FxState::default();
+        *state.fx.write().await = crossrate_core::fx::FxState::default();
     }
 
     if previous.launch_at_login != validated.launch_at_login {
@@ -92,7 +92,7 @@ pub async fn discover_pay_methods(
         }
     }
 
-    let methods = crate::binance::discover_pay_methods(&state.http, &code, leg).await?;
+    let methods = crossrate_core::binance::discover_pay_methods(&state.http, &code, leg).await?;
     state
         .pay_cache
         .lock()
@@ -159,7 +159,7 @@ pub async fn test_alert(
     let settings = state.settings.read().await.clone();
     let snapshot = state.snapshot.read().await.clone();
     let (title, body) = match snapshot {
-        Some(snapshot) if snapshot.j.is_some() => crate::engine::alert_text(&snapshot, &settings),
+        Some(snapshot) if snapshot.j.is_some() => crossrate_core::alert::alert_text(&snapshot, &settings),
         _ => (
             format!("{} → {} · waiting for data", settings.fiat_a, settings.fiat_b),
             "No live market data yet — the alert will look like this once quotes load.".to_string(),

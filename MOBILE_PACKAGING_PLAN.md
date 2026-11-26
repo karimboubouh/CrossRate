@@ -1,0 +1,387 @@
+# CrossRate: iOS IPA and Android APK Implementation Plan
+
+**Status:** Implementation in progress. Milestone 1 complete; see the status notes under each milestone.  
+**Purpose:** Handoff to a future implementing agent. No application code or dependencies were changed while preparing this document.
+
+## 1. Verdict and agreed architecture
+
+**Verdict:** Extend the existing Tauri v2 application to iOS and Android. Reuse its React interface and Rust market engine. Run background monitoring on Karim's Dokploy VPS and deliver alerts through APNs on iOS and Firebase Cloud Messaging on Android.
+
+**Reject:** Rewriting CrossRate in React Native adds unnecessary work. Packaging the current app without platform changes will fail because it depends on macOS APIs. Continuous background polling inside an iPhone app cannot satisfy the requirement. [Apple background execution guidance](https://developer.apple.com/documentation/xcode/configuring-background-execution-modes)
+
+**Reason:** The existing Rust implementation already handles market parsing, filtering, executable trade sizes, rate calculations, and alert transitions. Extracting this logic permits reuse by the Mac app and the server.
+
+Confirmed requirements:
+
+- Deliver an installable **signed IPA** and **signed APK** for Karim's devices.
+- Support alerts while phones are locked or the application is backgrounded.
+- Deploy the monitor on the existing **Dokploy VPS**.
+- Give each phone an **independent monitor**, including its own pair, threshold, filters, and alert state.
+- Use FCM on Android; Karim confirmed Google Play services are available.
+- Preserve the existing Mac app's local operation.
+- Exclude public store submission, subscriptions, trading execution, and a general-purpose account system.
+
+```text
+Existing macOS app → local Rust engine → market APIs
+
+iPhone ── HTTPS ──┐
+                 ├── Dokploy service → shared Rust engine → market APIs
+Android ─ HTTPS ─┘          │
+                           ├── APNs → iPhone notifications
+                           └── FCM  → Android notifications
+```
+
+## 2. Current state and prerequisites
+
+Verified repository baseline during planning:
+
+- CrossRate version `0.1.2`; Tauri v2, React, TypeScript, Vite, and Rust.
+- No generated mobile projects currently exist.
+- macOS-specific features include tray handling, hidden popup windows, autostart, vibrancy, system sounds, appearance commands, and browser launching.
+- The frontend build passes.
+- Rust baseline: **40 tests passed; two live-network tests ignored**.
+- Git working tree was clean after inspection, before adding this document.
+
+Baseline verification commands:
+
+```bash
+pnpm build
+CARGO_HOME="$PWD/.cargo-home" cargo test --manifest-path src-tauri/Cargo.toml --locked --offline
+```
+
+Local tooling already present: Xcode, CocoaPods, Rust, pnpm, JDK 21, Android SDK, and Android NDK. Mobile Rust targets remain to be installed.
+
+Release prerequisites to be supplied by Karim:
+
+- Dokploy application access and a hostname for the HTTPS service.
+- Active paid Apple Developer membership; currently unconfirmed.
+- Apple Team ID, registered iPhone, provisioning, and APNs credentials.
+- Firebase project and Android application configuration.
+- Android release keystore, created securely if none exists.
+
+**[Critical]** Treat the signed IPA with working APNs as blocked until Apple membership and provisioning are available. Continue engine, service, Android, and simulator development independently. [Apple membership capabilities](https://developer.apple.com/programs/whats-included/), [Tauri iOS signing](https://v2.tauri.app/distribute/sign/ios/)
+
+Defaults: iOS 16+; Android 10/API 29+; ARM64 physical-device releases. Add Apple Silicon iOS simulator and Android x86_64 targets for development.
+
+## 3. Implementation milestones
+
+These are future implementation instructions. Complete them sequentially once implementation is requested. Record completed checks and blockers in this document after each milestone. Consult the skills in Section 6 only at the milestones where they apply.
+
+### Milestone 1 — Extract the reusable Rust engine
+
+- Create a Cargo workspace with a framework-independent `crossrate-core` library and a separate `crossrate-server` binary.
+- Move existing models, Binance parsing, FX resolution, filters, pair selection, snapshot composition, alert-copy generation, and alert-transition logic into the core.
+- Keep Tauri handles, filesystem locations, UI events, notifications, and tray updates in host adapters.
+- Preserve existing serialized `Settings` and `Snapshot` shapes for desktop compatibility.
+- Move existing relevant tests with the implementation; avoid duplicating algorithms.
+
+Preserve these behaviors:
+
+- A new alert requires an attractive rate and an executable trade size.
+- Temporary loss of executable size does not repeatedly re-arm an existing crossing.
+- Failed polls preserve alert state and mark retained data stale.
+- A pair change invalidates the previous snapshot and crossing state.
+- Settings changed during a request invalidate that request's results.
+
+**Acceptance:** Existing tests pass, the core builds on Linux without Tauri dependencies, and the Mac app retains its existing behavior.
+
+**Milestone 1 status — complete (2026-11-26).**
+
+- Added root Cargo workspace (`Cargo.toml`, shared `Cargo.lock`) with members `crates/crossrate-core`, `crates/crossrate-server`, and `src-tauri`.
+- Moved `model`, `binance`, `fx`, `filters`, formatting/median helpers, pair selection, snapshot composition, stale merging, alert-copy generation (`core::alert`), and alert-transition logic (`core::engine::AlertState`) into `crossrate-core`. The core has no Tauri, filesystem, tray, process or notification dependency.
+- Added `core::http::client()` so desktop and server share identical Binance request headers/timeouts, and `core::engine::{fetch_market, finish_poll, summarize}` as the host-agnostic poll cycle. `fetch_market` is split from `finish_poll` so hosts keep their own revision invalidation between network completion and snapshot publication.
+- `src-tauri/src/engine.rs` is now only a host adapter: revision check, wake/backoff loop, notification/sound, tray update and `crossrate://snapshot` emission. macOS-only modules are unchanged.
+- Moved all existing tests with the implementation. Added coverage for: one-shot crossing transitions, thin size not re-arming a live crossing, failed poll preserving alert state and timestamp, pair change invalidating the previous snapshot, and exact JSON key shapes for `Settings` and `Snapshot`.
+- Added a headless `crossrate-server check [FIAT_A FIAT_B]` probe that calls the real Binance P2P and FX paths and prints the shared engine summary.
+- Removed the now-redundant `src-tauri/Cargo.lock`; the workspace lock is authoritative. Added `/target/` to `.gitignore`.
+
+Verification evidence:
+
+```text
+$ CARGO_HOME="$PWD/.cargo-home" cargo test --workspace --offline
+crossrate_core: 45 passed; 0 failed; 2 ignored (live network)
+crossrate_lib:   1 passed; 0 failed
+workspace:       0 failed
+
+$ CARGO_HOME="$PWD/.cargo-home" cargo tree -p crossrate-core --offline | grep -i tauri
+(no matches)
+
+$ docker run --rm -v "$PWD":/src -w /src rust:1.97 cargo check -p crossrate-core
+Finished dev profile
+
+$ docker run --rm -v "$PWD":/src -w /src rust:1.97 cargo test -p crossrate-core
+test result: ok. 45 passed; 0 failed; 2 ignored
+```
+
+Mac regression (debug app against the real providers, saved settings untouched):
+
+```text
+AED→MAD j=2.910 R=2.950 buy=3.697(8/37) sell=10.760(6/80) alert=false size=1.4k-2.2kUSDT
+window: level=25 canJoinAllSpaces=true fullScreenAuxiliary=true stationary=true
+```
+
+Headless service probe against real providers:
+
+```text
+$ cargo run -p crossrate-server -- check AED MAD
+AED→MAD j=2.913 R=2.750 buy=3.697(14/93) sell=10.770(4/277) alert=true size=1.4k-2.2kUSDT
+```
+
+No Milestone 1 blockers. Packaging, signing and deployment prerequisites are unchanged and remain tracked for Milestones 3–6.
+
+
+### Milestone 2 — Build the private monitoring service
+
+Use **Rust, Tokio, Axum, and SQLite**. Run one service instance with one independent monitoring task per registered device.
+
+- Persist device records, configuration revisions, snapshots, crossing state, and pending push events.
+- Provide an administrative CLI to create, list, rotate, and revoke device credentials.
+- Generate a separate random 256-bit bearer token per device; store only its hash on the server.
+- Scope every authenticated operation to that device's monitor. Do not expose public signup or remote administration.
+- Start with existing polling defaults and validation. Bound upstream concurrency, stagger requests, and share rate-limit backoff across monitors.
+- Persist state transitions and push events transactionally before dispatch.
+- Give each alert a stable event ID; retain it across retries. Expire pending market alerts after 60 seconds.
+- Retry transient provider failures within that expiry; disable invalid push tokens until refreshed.
+- Make revoked devices stop monitoring and receiving alerts.
+
+First live deployment check: confirm the VPS can retrieve and parse real Binance P2P and FX responses. Report regional restrictions or upstream blocks explicitly; do not substitute fixtures or introduce bypass infrastructure.
+
+**Acceptance:** Two authenticated devices can monitor different configurations; restarting the service preserves their state without creating a new crossing merely because of the restart.
+
+**Milestone 2 status — service complete and locally verified; push transport intentionally deferred to Milestone 5 (2026-11-26).**
+
+Implemented in `crates/crossrate-server`:
+
+- Axum HTTP service on `:8080` (configurable), Tokio, SQLite via `sqlx`, migrations, WAL, foreign keys.
+- One independent monitor task per active device. Each has its own settings revision, FX cache, snapshot, crossing state, refresh interval and wake channel. A device only ever reads/writes its own monitor.
+- 256-bit `cr_…` bearer tokens, SHA-256 hashes stored, printed once by `crossrate-server device create|rotate`. Revocation sets `revoked_at`, stops the task and fails queued events.
+- Administrative CLI (`serve`, `device create|list|rotate|revoke`) is local-only; no remote admin or signup route exists.
+- Endpoints: `GET /healthz`, `GET|PUT /v1/settings`, `GET /v1/snapshot`, `POST /v1/refresh`, `GET /v1/pay-methods`, `PUT /v1/push-token`, `POST /v1/test-alert`.
+- Settings saves use an explicit revision precondition; stale edits return `409 revision_conflict` with the current revision. Pair changes delete the old snapshot and clear the live crossing, matching desktop behaviour. Remote settings exclude theme, menu-bar badge, autostart and macOS sound name.
+- Upstream gate: max 4 concurrent polls, deterministic 0–3 s per-device startup stagger, and a shared 429/418 cooldown of up to 60 s across all monitors.
+- A failed poll preserves alert state and stale snapshot with its original timestamp. Settings changed during a poll are discarded by re-reading the revision.
+- Push events are inserted in the same SQLite transaction as the snapshot and crossing state. Each event keeps a stable `evt_…` ID across retries, expires 60 s after observation, retries transient failures with bounded backoff, and marks a provider-rejected token invalid until the client re-registers.
+- Push transport is behind a `PushSender` trait. The shipped binary currently uses `DisabledSender`; real APNs/FCM senders are Milestone 5. No alert is queued unless the device has a valid registered token.
+
+Verification evidence:
+
+```text
+$ cargo test -p crossrate-server
+unit:  4 passed
+service integration: 11 passed, 0 failed
+  two_devices_keep_independent_configurations_and_monitors
+  invalid_and_revoked_tokens_are_rejected
+  restart_preserves_state_without_re_alerting
+  settings_use_revision_preconditions_and_pair_change_resets_market
+  push_retries_keep_the_same_event_id_then_succeed
+  expired_market_alert_is_not_delivered
+  invalid_token_is_disabled_until_refreshed
+  test_alert_requires_a_token_and_is_rate_limited
+  health_is_public_and_contains_no_private_data
+  monitor_health_reports_freshness_and_errors
+  revoked_device_stops_its_monitor_and_queued_events
+
+$ docker run ... rust:1.97 cargo test -p crossrate-server
+same 11 integration tests passed on Linux
+```
+
+Live service check on this host with real Binance/FX:
+
+```text
+GET /healthz                    200 {"status":"ok","database":"ok","devices":2,"monitors":2,"pushConfigured":false}
+device A snapshot (AED→MAD)     j=2.913, alert=true, health=ok, 15 buy / 4 sell ads
+device B PUT revision 1→2       AED→USD, j=0.2975 (below threshold), independent of A
+stale PUT with revision 1       409 {"revision_conflict"} + current revision 2
+missing/bad token               401
+admin rotate old token          401, new token 200
+admin revoke token              401, monitor stopped, queued event failed
+service restart                 device A kept alertActive=true, alertCount=1,
+                                same alertSince; push_events count remained 0
+```
+
+Remaining Milestone 2 blockers/limitations:
+
+- **Dokploy access is unavailable.** The service has not been deployed to the VPS, and the VPS-specific Binance/FX reachability check (regional 451/blocking) is unverified. Local live retrieval works.
+- APNs/FCM delivery is not claimed here: `pushConfigured` is `false` and the sender is a placeholder until Milestone 5 credentials and native registration exist.
+- Alert queuing requires a registered push token; therefore live checks above produced no push events by design.
+
+
+### Milestone 3 — Enable native mobile builds
+
+- Add the Tauri mobile entrypoint and initialize Android/iOS projects.
+- Restrict tray features, autostart, vibrancy, macOS appearance access, system commands, and popup event handlers to macOS.
+- Move desktop window and bundle settings into platform-specific configuration. Mobile must open a visible, opaque, normal application surface.
+- Scope the existing `LSUIElement` plist entry to macOS.
+- Keep separate mobile capabilities; exclude window hiding, dragging, tray, and quit controls.
+- Use `com.crossrate.mobile` as the mobile identifier; retain the existing desktop identifier. Register the iOS identifier before provisioning.
+- Configure Vite device development using Tauri's mobile host address.
+- Commit native project files and integration changes required for reproducible builds. Ignore build outputs, local paths, and credentials; narrow the current blanket exclusion of generated projects accordingly.
+
+Add development and release scripts:
+
+```text
+ios:dev       → tauri ios dev
+ios:build     → tauri ios build --target aarch64 --export-method release-testing
+android:dev   → tauri android dev
+android:build → tauri android build --apk --target aarch64
+```
+
+The installed CLI supports these release flags. Configure iOS Release Testing export for registered-device distribution and verify the resulting provisioning profile. [Apple device distribution](https://developer.apple.com/documentation/xcode/distributing-apps-to-your-development-devices)
+
+### Milestone 4 — Connect the mobile interface
+
+Retain the existing dashboard and settings components with platform-aware behavior.
+
+- Add first-run connection setup: HTTPS server URL and device token issued by the administrative CLI.
+- Store credentials in iOS Keychain and Android Keystore-backed encrypted storage.
+- Implement mobile remote operations through Rust HTTPS requests, preserving the existing frontend API method names where practical.
+- Keep the desktop transport local through Tauri IPC.
+- Refresh server snapshots every five seconds while the mobile app is active; stop client refreshes in the background and refresh immediately on return.
+- Keep server monitoring independent of application visibility.
+- Cache the last snapshot with its original timestamp. Display offline/stale status; never present cached data as newly fetched.
+- Save remote configuration only after server acknowledgment. Preserve unsaved edits on connection failure.
+- Add connection, notification permission, and monitor-health status.
+- Keep theme local; keep market settings and notification preferences associated with that device's server monitor.
+- Hide Mac-only controls. Replace Mac sound choices with system notification sound on/off.
+- Replace popup sizing and fixed scrolling limits with a full-height mobile layout, safe-area spacing, usable touch targets, and keyboard-aware forms.
+- Android Back closes settings or pickers before leaving the main screen.
+
+**Acceptance:** Both native applications display real server data, retain credentials after relaunch, and edit independent monitoring configurations.
+
+### Milestone 5 — Implement remote notifications
+
+Create a local Tauri mobile plugin for native push registration, permission state, token updates, notification actions, and secure credential access.
+
+- **iOS:** Swift integration with APNs registration, push entitlement, authorization, foreground presentation, and notification taps.
+- **Android:** Kotlin integration with Firebase Messaging, notification channels, runtime permission, token refresh, and notification taps.
+- Use direct APNs delivery from the service and FCM HTTP v1 delivery for Android.
+- Send visible alert notifications, rather than relying on silent pushes to wake polling code.
+- Handle foreground notifications once; avoid adding a second local notification for the same remote event.
+- Carry event ID and observation timestamp in notification data. Tapping opens the dashboard and fetches current data.
+- Select the APNs environment from the signed build's entitlement.
+- Keep provider private keys and service-account credentials on the server.
+- Ensure the custom plugin owns mobile notification delegates; avoid conflicts with desktop notification initialization.
+
+**Acceptance:** A server-generated test alert reaches each locked physical device and opens CrossRate correctly. Follow with a controlled crossing through the real engine and provider path. [APNs registration](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns), [FCM Android setup](https://firebase.google.com/docs/cloud-messaging/android/get-started)
+
+### Milestone 6 — Deploy and produce release artifacts
+
+- Supply a multi-stage Dockerfile and Dokploy Compose configuration.
+- Expose internal port `8080`; route HTTPS through Dokploy's domain configuration.
+- Mount persistent SQLite storage at `/data`.
+- Run one replica using stop-first updates; prevent overlapping scheduler ownership.
+- Add health checks, structured logs, monitor freshness reporting, database backup/restore instructions, and image rollback instructions.
+- Inject credentials through Dokploy secrets or protected mounts.
+- Document that mobile monitoring settings and push tokens now reside on Karim's VPS. [Dokploy persistence](https://docs.dokploy.com/docs/core/docker-compose), [Dokploy domains](https://docs.dokploy.com/docs/core/docker-compose/domains)
+
+Produce:
+
+```text
+artifacts/mobile/CrossRate-<version>-ios.ipa
+artifacts/mobile/CrossRate-<version>-android-arm64.apk
+artifacts/mobile/SHA256SUMS
+artifacts/mobile/BUILD-REPORT.md
+```
+
+Sign the APK with a persistent release key and verify its signature. Export and verify the IPA's identity, provisioning, device eligibility, and push entitlement. Never label an unsigned archive as an installable release.
+
+## 4. Interfaces and validation
+
+### Service API
+
+All `/v1` endpoints require the device bearer token.
+
+| Endpoint | Behavior |
+|---|---|
+| `GET /healthz` | Process/database health; no private data |
+| `GET /v1/settings` | Device monitor settings and revision |
+| `PUT /v1/settings` | Validate, persist, increment revision, and wake monitor |
+| `GET /v1/snapshot` | Snapshot plus monitor health and configuration revision |
+| `POST /v1/refresh` | Queue a refresh; coalesce repeated requests |
+| `GET /v1/pay-methods` | Validated fiat/side lookup with caching |
+| `PUT /v1/push-token` | Register or replace token, platform, and APNs environment |
+| `POST /v1/test-alert` | Rate-limited test push for this device only |
+
+Use revision preconditions for settings saves; reject conflicts instead of silently overwriting newer configuration. Exclude local theme and desktop-only controls from the remote settings type.
+
+### Required checks
+
+- Core regression tests: pair selection, size feasibility, stale data, threshold crossing, configuration changes, and alert copy.
+- Service integration tests: device isolation, invalid/revoked credentials, persistence, restart behavior, push retries, expiry, and invalid tokens.
+- Network tests: upstream timeout, throttling, malformed responses, VPS regional blocks, and recovery.
+- Native tests: clean install, credential persistence, denied permissions, token rotation, offline recovery, and notification taps from cold start.
+- Physical-device tests: foreground, background, locked screen, and Android force-stop/reopen behavior.
+- Mac regression check: popup, tray, settings persistence, alerts, and release build.
+- Installation checks: install the exact signed APK and IPA delivered, then verify live data and push delivery.
+
+Report provider acceptance separately from observed device delivery. Push timing and delivery are subject to OS, network, and user settings; do not claim guaranteed or exactly-once delivery.
+
+## 5. Handoff and completion criteria
+
+The implementing agent must:
+
+1. Read this document and applicable repository instructions before changing code.
+2. Complete milestones sequentially and record evidence after each.
+3. Keep credentials out of Git, logs, screenshots, and artifact reports.
+4. Document exact build commands, tool versions, installation steps, Dokploy deployment, credential rotation, and recovery.
+5. Distinguish implemented code, generated artifacts, installed builds, and verified background notifications.
+
+The task is complete when both signed artifacts install on Karim's devices, each device controls an independent monitor on Dokploy, and background alerts have been observed on both locked phones.
+
+Missing Apple membership, signing material, deployment access, or physical-device access must be recorded as a concrete release blocker; builds and mocked push tests alone do not establish completion.
+
+## 6. Relevant skills to use or install
+
+Load skills only when their milestone begins. Do not install entire skill collections or introduce another application framework to follow a skill. Local paths below were verified in Karim's environment; another agent should locate the equivalent `SKILL.md` if its skill roots differ.
+
+### Primary skill — `tauri-v2` (already available)
+
+**Use for:** Milestones 1, 3, and 5, and release configuration in Milestone 6. Read before changing Cargo features, the Tauri entrypoint, IPC commands, capability files, native plugins, or platform build configuration.
+
+**Read:** `/Users/karimboubouh/.agents/skills/tauri-v2/SKILL.md`
+
+Apply its guidance on the mobile entrypoint, platform-specific dependencies, plugin support, command registration, and explicit permissions. Verify Swift/Kotlin integration against [Tauri mobile plugin documentation](https://v2.tauri.app/develop/plugins/develop-mobile/). The existing local notification plugin is not a substitute for implementing APNs/FCM registration and remote delivery.
+
+### Recommended addition — `rust-async-patterns` (install if missing)
+
+**Use for:** Milestones 1 and 2: Tokio monitoring tasks, bounded concurrency, cancellation, graceful shutdown, timeouts, channels, and avoiding locks held across network awaits.
+
+**Verified source:** [wshobson/agents — rust-async-patterns](https://skills.sh/wshobson/agents/rust-async-patterns). The directory reported approximately 22.5K installs and 42.9K repository stars when checked during planning. This is a community skill, not an official Rust/Tokio skill; popularity is not a correctness guarantee.
+
+Install only this skill, after reading its source:
+
+```bash
+npx skills add https://github.com/wshobson/agents --skill rust-async-patterns
+```
+
+No skill was installed while preparing this plan. Do not copy example code without checking the installed Tokio/Rust versions. SQLite transactions, alert-state persistence, authorization, and APNs/FCM behavior still require their own implementation and tests.
+
+### Mobile UI adaptation — `impeccable` (already available)
+
+**Use for:** Milestone 4 only. Apply its `adapt` workflow and native adaptation reference to safe areas, keyboard behavior, scrolling, touch targets, accessible forms, and offline/permission states. Preserve CrossRate's current identity and information hierarchy; this is a platform adaptation, not a redesign.
+
+**Read:** `/Users/karimboubouh/.agents/skills/impeccable/SKILL.md`
+
+Follow the skill's context-loading and adaptation instructions before UI edits. Perform bounded visual checks on the actual iOS/Android surfaces.
+
+### React implementation — `vercel-react-best-practices` (already available)
+
+**Use for:** React changes in Milestone 4: effect cleanup, listener lifetime, avoiding overlapping refresh requests, stale-response handling, and controlling rerenders.
+
+**Read:** `/Users/karimboubouh/.agents/skills/vercel-react-best-practices/SKILL.md`
+
+Apply only relevant React/client rules. CrossRate uses Vite, not Next.js; do not add Next.js, server components, SWR, or another data layer just to match examples.
+
+### Supplemental UI verification — `playwright` (already available)
+
+**Use for:** Browser-based checks of the shared React UI: viewport layouts, connection forms, validation, and stale/error states. Keep these checks supplemental to native device verification.
+
+**Read:** `/Users/karimboubouh/.codex/skills/playwright/SKILL.md`
+
+Playwright cannot establish that a signed IPA/APK installs, native secure storage works, Android Back behaves correctly, or background push reaches a locked device. Those remain physical-device acceptance checks.
+
+### Deployment and platform sources
+
+Use [official Dokploy documentation](https://docs.dokploy.com/docs/core/docker-compose) for deployment and persistence, and official Apple/Firebase documentation for push and signing. No additional generic Docker/DevOps skill is required for this single-service deployment.
+
+Do not load Expo/EAS, React Native, Next.js, or Kubernetes skills for this architecture. The planned deliverable remains Tauri + Rust + React, with one Docker service on Dokploy.
