@@ -15,7 +15,7 @@ Version: `0.1.2`
 Android APK SHA-256:
 
 ```text
-5bf577bac4357534d8a8874eb558eb763d885fddc4ed61e688f50c5a1924ef6d  CrossRate-0.1.2-android-arm64.apk
+abdff98c2f39973312617154c468d6f42f0379ae4f5186246b7d92932764e751  CrossRate-0.1.2-android-arm64.apk
 ```
 
 APK signature (public certificate material only):
@@ -34,18 +34,27 @@ Losing that keystore changes the update identity.
 
 - `pnpm build`: TypeScript + Vite production build passes.
 - `cargo test --workspace`: core 47 passed (2 live tests ignored), service unit
-  6 passed, service integration 11 passed, Tauri host tests pass.
+  6 passed, service integration 12 passed, Tauri host tests pass.
 - Package: `com.crossrate.mobile`, versionName `0.1.2`, minSdk 29, arm64-v8a.
 - APK installed on an arm64 API 36 emulator with no crash; connection screen
-  rendered after a clean install.
+  rendered after a clean install. The same signed artifact is the final build in
+  this report.
 - Earlier debug build (same app code) was used for the full Milestone 4 run:
   real server data, Keychain/Keystore persistence, settings save, offline cache
   and recovery, Android Back handling.
+- Signed iOS simulator build (`aarch64-sim`) installed on iPhone 17 / iOS 27.2:
+  - real server data rendered (AED→MAD, alert active, live offers)
+  - credentials stored through the Keychain plugin
+  - cold relaunch without a seed opened the dashboard from Keychain
+  - this is a simulator install, not a signed device IPA
+
 - `pnpm tauri ios build --debug --target aarch64 --no-sign` produced an unsigned
   device archive at `src-tauri/gen/apple/build/arm64/CrossRate.ipa`
   (`SigningIdentity` empty). It contains the Swift `CrossrateMobilePlugin` and
   push methods, but it is **not installable** and is not listed as a release
   artifact.
+- `pnpm tauri ios build --debug --target aarch64-sim` (signed simulator build)
+  and the iOS simulator run are described above.
 - Android notification permission prompt was observed on the emulator.
 - No push delivery was verified: no APNs key, Apple team, Firebase
   `google-services.json`, or FCM service account was available.
@@ -67,7 +76,8 @@ Xcode 27.2 (27B52), CocoaPods 1.16.2, JDK 21.0.11, Android NDK 27.1.12297006.
 
 - A signed iOS IPA, TestFlight/App Store build, or physical-device install.
 - APNs or FCM delivery, including locked-screen/background delivery.
-- Dokploy deployment or the VPS regional provider check.
+- Dokploy deployment or the VPS regional provider check (Docker Desktop could
+  not start/build in this environment).
 - Android release installation on a physical phone (emulator only).
 
 See `docs/DEPLOYMENT.md` for deployment, signing, rotation, backup and rollback.

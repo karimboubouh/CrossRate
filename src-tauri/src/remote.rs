@@ -215,6 +215,27 @@ impl RemoteState {
         base_url: &str,
         token: &str,
     ) -> Result<ConnectionStatus, String> {
+        self.connect_inner(app, base_url, token, true).await
+    }
+
+    /// Debug/simulator helper: same real server check and secure storage, but
+    /// does not raise the notification permission prompt during automation.
+    pub async fn debug_connect(
+        &self,
+        app: &AppHandle,
+        base_url: &str,
+        token: &str,
+    ) -> Result<ConnectionStatus, String> {
+        self.connect_inner(app, base_url, token, false).await
+    }
+
+    async fn connect_inner(
+        &self,
+        app: &AppHandle,
+        base_url: &str,
+        token: &str,
+        request_push: bool,
+    ) -> Result<ConnectionStatus, String> {
         let base_url = validate_base_url(base_url)?;
         let token = token.trim();
         if token.is_empty() || token.len() > 512 {
@@ -242,7 +263,9 @@ impl RemoteState {
         *self.remote_settings.write().await = Some(settings.settings);
         self.last_success_ms.store(now_ms(), Ordering::Relaxed);
         *self.last_error.write().await = None;
-        self.register_push().await;
+        if request_push {
+            self.register_push().await;
+        }
         Ok(self.status().await)
     }
 

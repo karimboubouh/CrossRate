@@ -197,5 +197,22 @@ fn setup_mobile(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> 
     // Credentials live in Keychain/Keystore; load them before the UI asks for
     // its first settings snapshot. No network call happens here.
     tauri::async_runtime::block_on(remote::restore(&handle));
+
+    // Debug-only simulator/CI hook: seed real credentials without automating
+    // the keyboard. Never compiled into release builds.
+    #[cfg(debug_assertions)]
+    if let (Ok(url), Ok(token)) = (
+        std::env::var("CROSSRATE_E2E_URL"),
+        std::env::var("CROSSRATE_E2E_TOKEN"),
+    ) {
+        if !url.trim().is_empty() && !token.trim().is_empty() {
+            let managed = handle.state::<state::AppState>();
+            if let Err(error) = tauri::async_runtime::block_on(
+                managed.remote.debug_connect(&handle, &url, &token),
+            ) {
+                eprintln!("[crossrate] E2E credential seed failed: {error}");
+            }
+        }
+    }
     Ok(())
 }

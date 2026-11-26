@@ -1600,3 +1600,32 @@ html.preview[data-theme="dark"] .app {
 .app.mobile .connect-field .input {
   width: 100%;
 }
+
+/* Mobile fact rows are narrower than the desktop popover: allow two lines rather
+   than truncating the tradable-size range. */
+.app.mobile .fact {
+  padding: 8px;
+}
+
+.app.mobile .fact-v {
+  font-size: 11.5px;
+  line-height: 1.3;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.app.mobile .offer-sub {
+  white-space: normal;
+  overflow: visible;
+  flex-wrap: wrap;
+  line-height: 1.35;
+}
+
+/* Keep each offer row one line tall and let the payment list truncate; the
+   price column must stay aligned with the advertiser row. */
+.app.mobile .offer-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  flex-wrap: nowrap;
+}

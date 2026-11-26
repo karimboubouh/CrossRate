@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
-<dict/>
+<dict>
+	<!-- Development/release-testing. A distribution provisioning profile and
+	     Xcode's signing step can override this to production. Verify the signed
+	     entitlement before delivery. -->
+	<key>aps-environment</key>
+	<string>development</string>
+</dict>
 </plist>

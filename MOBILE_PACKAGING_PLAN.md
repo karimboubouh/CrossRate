@@ -1,6 +1,6 @@
 # CrossRate: iOS IPA and Android APK Implementation Plan
 
-**Status:** Implementation in progress. Milestone 1 complete; see the status notes under each milestone.  
+**Status:** Implementation in progress. Milestones 1–2 complete; 3–5 implemented with blocked release/device verification; 6 has artifacts and deployment files but no Dokploy deployment or signed IPA. See the status notes under each milestone.  
 **Purpose:** Handoff to a future implementing agent. No application code or dependencies were changed while preparing this document.
 
 ## 1. Verdict and agreed architecture
@@ -258,7 +258,7 @@ pnpm tauri ios build --debug --target aarch64 --no-sign     builds unsigned IPA
   com.crossrate.mobile, arm64, empty signing identity
 ```
 
-Blockers: **Apple Developer membership, Team ID, provisioning and a registered iPhone are unavailable**, so no signed installable IPA exists. **No physical Android/iPhone was available**; emulator verification only. The iOS simulator runtime mismatch is recorded under Milestone 4.
+Blockers: **Apple Developer membership, Team ID, provisioning and a registered iPhone are unavailable**, so no signed installable IPA exists. **No physical Android/iPhone was available**; emulator/simulator verification only. The iOS simulator runtime was initially missing (27.2 SDK vs 26.5 runtime); it was installed during Milestone 4 and the signed simulator build now runs.
 
 ### Milestone 4 — Connect the mobile interface
 
@@ -280,7 +280,7 @@ Retain the existing dashboard and settings components with platform-aware behavi
 
 **Acceptance:** Both native applications display real server data, retain credentials after relaunch, and edit independent monitoring configurations.
 
-**Milestone 4 status — implemented; Android acceptance verified, iOS runtime verification pending (2026-11-26).**
+**Milestone 4 status — complete on both platforms; notification delivery remains Milestone 5 (2026-11-26).**
 
 Implementation:
 
@@ -322,11 +322,39 @@ tauri ios build --target aarch64 --no-sign             builds CrossRate.ipa
   binary contains CrossrateMobilePlugin / secure_set / secure_get / secure_delete
 ```
 
+iOS verification (installed on an iPhone 17 / iOS 27.2 simulator):
+
+```text
+pnpm tauri ios build --debug --target aarch64-sim --ci     builds and signs the .app
+xcrun simctl install booted CrossRate.app                   installs
+Launch with a debug-only credential seed using the real server URL/token:
+  dashboard rendered live AED→MAD data (j=2.917, alert active, real offers)
+  Keychain read/write succeeded in the signed simulator build
+Plain relaunch without the seed (cold start):
+  dashboard opened directly from Keychain credentials; j=2.913, live offers
+  no connection screen, no Keychain error
+```
+
+The seed hook is `#[cfg(debug_assertions)]` only, reads
+`CROSSRATE_E2E_URL`/`CROSSRATE_E2E_TOKEN`, and still goes through the real HTTP
+client, server authentication and native secure storage. It is not present in
+release builds and replaces only keyboard automation, not the application path.
+
 iOS limitations/blockers:
 
-- The generated IPA above is an **unsigned archive fragment**, not an installable build.
-- Simulator UI/keychain verification is pending: Xcode has the 27.2 SDK but only an iOS 26.5 simulator runtime, so `tauri ios build --target aarch64-sim` cannot archive. An iOS 27.2 simulator runtime download is required (8.3 GB); disk space was freed and the download was restarted. If it remains unavailable, this is an environment blocker rather than an app-code failure.
-- Apple membership/Team ID/provisioning/APNs credentials and a physical iPhone remain unavailable, so no signed IPA or physical push can be claimed.
+- The generated device IPA is an **unsigned archive fragment**, not an installable
+  build. Apple membership/Team ID/provisioning/APNs credentials and a physical
+  iPhone remain unavailable, so no signed IPA or physical push can be claimed.
+- The iOS 27.2 simulator runtime was installed successfully after freeing disk
+  space; the signed simulator build runs and persists credentials.
+- iOS configuration editing was not exercised end-to-end through touch input
+  automation (none was available for this headless simulator). The shared React
+  settings path and the identical Rust `save_settings` command were exercised on
+  Android; iOS successfully fetched server settings, rendered live data and
+  persisted credentials. This gap should be closed by the physical-device test.
+- The APNs delegate/swizzling path compiles and links but cannot be exercised
+  without an APNs-capable signed build/device.
+
 
 
 ### Milestone 5 — Implement remote notifications
@@ -363,7 +391,8 @@ Verification:
 ```text
 cargo test -p crossrate-server
   provider error-mapping unit tests (APNs + FCM)
-  existing 11 service integration tests still pass (retry, expiry, invalid token)
+  existing 12 service integration tests still pass (retry, expiry, invalid
+  token, push-token validation/test-alert enqueue)
 
 pnpm tauri android build --debug --apk --target aarch64      succeeds with FCM code
 Android emulator: POST_NOTIFICATIONS prompt observed; push_register/status callable;
@@ -427,10 +456,14 @@ Sign the APK with a persistent release key and verify its signature. Export and 
     version 0.1.2, minSdk 29, one `lib/arm64-v8a/libcrossrate_lib.so`.
 - `artifacts/mobile/BUILD-REPORT.md` records commands, toolchain, artifact hashes,
   what was installed, and what is explicitly not claimed.
-- Docker image build validation was attempted; Docker Desktop's buildkit metadata
-  store returned `read-only file system` after the host volume filled during the
-  first iOS simulator-runtime download. The Dockerfile and compose file are
-  committed, but **the image was not built or deployed in this environment**.
+- `docker compose -f docker-compose.dokploy.yml config` exits 0 with temporary
+  secret files (one replica, `/data` volume, port 8080, stop-first update policy).
+  Compose itself warns that `deploy.update_config` is Swarm-only; Dokploy must
+  still ensure a single replica and stop-before-start on redeploy.
+- Docker image build validation was attempted twice; Docker Desktop returned
+  `read-only file system` for its buildkit/containerd metadata and then failed to
+  start after a restart. **The image was not built or deployed here**; this is a
+  local Docker Desktop storage failure, not a Rust/service build failure.
 
 Not delivered / blockers:
 
@@ -486,6 +519,9 @@ The implementing agent must:
 5. Distinguish implemented code, generated artifacts, installed builds, and verified background notifications.
 
 The task is complete when both signed artifacts install on Karim's devices, each device controls an independent monitor on Dokploy, and background alerts have been observed on both locked phones.
+
+**Handoff assessment (2026-11-26): definition not met.** The core, service, both native projects, remote client, credential storage and push provider code are implemented and tested. A signed Android release APK installs and runs on an emulator, and both native apps show real server data. What remains is external: Apple membership/provisioning/APNs, Firebase/FCM credentials, Dokploy access/domain, and physical devices. Consequently there is no signed IPA, no deployed monitor, and no observed locked-screen push.
+
 
 Missing Apple membership, signing material, deployment access, or physical-device access must be recorded as a concrete release blocker; builds and mocked push tests alone do not establish completion.
 
