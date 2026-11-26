@@ -47,4 +47,20 @@ impl<R: Runtime> CrossrateMobile<R> {
             .map(|_| ())
             .map_err(Into::into)
     }
+
+    /// Ask the OS for notification permission and start token registration.
+    /// Tokens arrive asynchronously; callers poll `push_status`.
+    pub fn push_register(&self) -> crate::Result<PushStatus> {
+        self.0
+            .run_mobile_plugin("push_register", serde_json::json!({}))
+            .map_err(Into::into)
+    }
+
+    /// Read permission, cached token and any notification tap that opened the
+    /// app. Taps are consumed once.
+    pub fn push_status(&self) -> crate::Result<PushStatus> {
+        self.0
+            .run_mobile_plugin("push_status", serde_json::json!({}))
+            .map_err(Into::into)
+    }
 }

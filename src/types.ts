@@ -135,3 +135,13 @@ export interface MonitorHealth {
   lastError: string | null;
   stale: boolean;
 }
+
+export interface PushState {
+  permission: "granted" | "denied" | "prompt" | "unknown" | "unsupported" | string;
+  registered: boolean;
+}
+
+export interface NotificationOpen {
+  eventId: string;
+  observationTs: number | null;
+}

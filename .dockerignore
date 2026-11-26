@@ -1,0 +1,19 @@
+# Build context excludes native mobile projects, build outputs and local
+# credentials. The service image only needs the Rust workspace.
+target/
+**/target/
+.git/
+dist/
+node_modules/
+src-tauri/gen/
+src-tauri/icons/
+src-tauri/capabilities/
+src-tauri/tauri*.json
+src-tauri/Info*.plist
+**/*.jks
+**/*.keystore
+**/keystore.properties
+secrets/
+.env
+.env.*
+*.log

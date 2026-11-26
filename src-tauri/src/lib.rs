@@ -59,6 +59,12 @@ pub fn run() {
             remote::disconnect_server,
             #[cfg(mobile)]
             remote::get_monitor_health,
+            #[cfg(mobile)]
+            remote::take_notification_open,
+            #[cfg(mobile)]
+            remote::get_push_status,
+            #[cfg(mobile)]
+            remote::register_push,
         ])
         .setup(|app| {
             #[cfg(desktop)]

@@ -295,6 +295,30 @@
       "type": "string",
       "oneOf": [
         {
+          "description": "Enables the push_register command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-push-register",
+          "markdownDescription": "Enables the push_register command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the push_register command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-push-register",
+          "markdownDescription": "Denies the push_register command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the push_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-push-status",
+          "markdownDescription": "Enables the push_status command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the push_status command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-push-status",
+          "markdownDescription": "Denies the push_status command without any pre-configured scope."
+        },
+        {
           "description": "Enables the secure_delete command without any pre-configured scope.",
           "type": "string",
           "const": "allow-secure-delete",
@@ -331,10 +355,10 @@
           "markdownDescription": "Denies the secure_set command without any pre-configured scope."
         },
         {
-          "description": "Allow the app to store its server credentials in the platform secure store\n#### This default permission set includes:\n\n- `allow-secure-set`\n- `allow-secure-get`\n- `allow-secure-delete`",
+          "description": "Allow the app to store its server credentials in the platform secure store\n#### This default permission set includes:\n\n- `allow-secure-set`\n- `allow-secure-get`\n- `allow-secure-delete`\n- `allow-push-register`\n- `allow-push-status`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Allow the app to store its server credentials in the platform secure store\n#### This default permission set includes:\n\n- `allow-secure-set`\n- `allow-secure-get`\n- `allow-secure-delete`"
+          "markdownDescription": "Allow the app to store its server credentials in the platform secure store\n#### This default permission set includes:\n\n- `allow-secure-set`\n- `allow-secure-get`\n- `allow-secure-delete`\n- `allow-push-register`\n- `allow-push-status`"
         }
       ]
     }

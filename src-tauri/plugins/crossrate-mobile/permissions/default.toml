@@ -1,3 +1,9 @@
 [default]
 description = "Allow the app to store its server credentials in the platform secure store"
-permissions = ["allow-secure-set", "allow-secure-get", "allow-secure-delete"]
+permissions = [
+    "allow-secure-set",
+    "allow-secure-get",
+    "allow-secure-delete",
+    "allow-push-register",
+    "allow-push-status",
+]

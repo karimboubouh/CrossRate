@@ -345,6 +345,47 @@ Create a local Tauri mobile plugin for native push registration, permission stat
 
 **Acceptance:** A server-generated test alert reaches each locked physical device and opens CrossRate correctly. Follow with a controlled crossing through the real engine and provider path. [APNs registration](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns), [FCM Android setup](https://firebase.google.com/docs/cloud-messaging/android/get-started)
 
+**Milestone 5 status — implemented; live delivery blocked by missing credentials/devices (2026-11-26).**
+
+Implemented:
+
+- Server APNs HTTP/2 sender (`provider-token` JWT ES256, cached, chosen sandbox/production URL, topic, expiration, alert+sound payload with `eventId`, `observationTs`, `kind`). Error mapping distinguishes bad/unregistered tokens from transient throttling.
+- Server FCM HTTP v1 sender (service-account RS256 OAuth token cache, data-only high-priority message, TTL derived from the 60 s expiry). Invalid/unregistered tokens map to `InvalidToken`; 429/5xx retry.
+- Provider credentials load only from environment/protected files; a partial provider is disabled with a warning instead of half-starting. `/healthz` reports `pushConfigured`.
+- Existing dispatcher keeps stable event IDs, retries transient failures until expiry, disables rejected tokens until re-registration, and fails revoked-device events.
+- Native plugin now exposes `push_register` / `push_status` in addition to secure credentials.
+  - iOS: APNs registration, notification authorization, foreground presentation (one banner/sound), notification-tap capture, profile/entitlement-derived APNs environment, and ownership of `UNUserNotificationCenter` plus APNs app-delegate callbacks.
+  - Android: FCM data-message service, notification channel, POST_NOTIFICATIONS request, token storage, a single visible notification, and a transparent tap trampoline that records `eventId` then opens the dashboard.
+- Rust mobile transport polls native push status on each visible refresh: registers/replaces the server token, records taps, exposes permission/registration state, and consumes a tap once to open the dashboard.
+
+Verification:
+
+```text
+cargo test -p crossrate-server
+  provider error-mapping unit tests (APNs + FCM)
+  existing 11 service integration tests still pass (retry, expiry, invalid token)
+
+pnpm tauri android build --debug --apk --target aarch64      succeeds with FCM code
+Android emulator: POST_NOTIFICATIONS prompt observed; push_register/status callable;
+  missing Firebase config is handled without a crash
+pnpm tauri ios build --debug --target aarch64 --no-sign        succeeds
+  unsigned archive contains CrossrateMobilePlugin and push methods
+```
+
+Not verified / blockers:
+
+- **No APNs .p8 key, Apple Team ID, provisioning profile, or registered iPhone.**
+- **No Firebase project / google-services.json / FCM service account.**
+- Therefore no FCM/APNs token was obtained, no test push was sent, and no
+  background/locked-screen notification was observed. Server provider acceptance
+  is distinct from device delivery and is not claimed.
+- The iOS notification delegate/swizzling path compiles and links but was not
+  exercised at runtime (simulator runtime pending; physical device unavailable).
+- `tauri-plugin-notification` remains installed for local desktop notifications.
+  The custom plugin sets the iOS notification-center delegate after initialization;
+  this ordering should be re-checked on a signed device build.
+
+
 ### Milestone 6 — Deploy and produce release artifacts
 
 - Supply a multi-stage Dockerfile and Dokploy Compose configuration.
@@ -365,6 +406,43 @@ artifacts/mobile/BUILD-REPORT.md
 ```
 
 Sign the APK with a persistent release key and verify its signature. Export and verify the IPA's identity, provisioning, device eligibility, and push entitlement. Never label an unsigned archive as an installable release.
+
+**Milestone 6 status — Android artifact and deployment files ready; iOS and Dokploy blocked (2026-11-26).**
+
+- `Dockerfile`: multi-stage Rust build of only `crossrate-server`, Debian slim runtime,
+  non-root uid 10001, `/data` volume, internal `8080`, `curl` healthcheck, JSON logs
+  available via `CROSSRATE_LOG_FORMAT=json`.
+- `docker-compose.dokploy.yml`: one replica, `stop-first` updates, named `/data`
+  volume, healthcheck, protected APNs/FCM secret files, Dokploy HTTPS domain to 8080.
+- `docs/DEPLOYMENT.md`: exact deployment, provider setup, device rotation, backup/
+  restore, rollback, signing and recovery commands.
+- Android release signing: generated a 4096-bit RSA release key outside Git at
+  `~/.crossrate/release/`, wired Gradle through a gitignored `keystore.properties`,
+  and built a **signed** arm64 release APK:
+  - `artifacts/mobile/CrossRate-0.1.2-android-arm64.apk`
+  - certificate `CN=CrossRate, OU=Mobile, O=CrossRate, L=Dubai, C=AE`
+  - SHA-256 `418ddc5a2f1134a106e3bb8af5ea94adc45b58085ed960cbe1034484b17c4d0a`
+  - APK SHA-256 recorded in `SHA256SUMS`
+  - installed and launched on the arm64 emulator; package `com.crossrate.mobile`,
+    version 0.1.2, minSdk 29, one `lib/arm64-v8a/libcrossrate_lib.so`.
+- `artifacts/mobile/BUILD-REPORT.md` records commands, toolchain, artifact hashes,
+  what was installed, and what is explicitly not claimed.
+- Docker image build validation was attempted; Docker Desktop's buildkit metadata
+  store returned `read-only file system` after the host volume filled during the
+  first iOS simulator-runtime download. The Dockerfile and compose file are
+  committed, but **the image was not built or deployed in this environment**.
+
+Not delivered / blockers:
+
+- **Signed IPA**: no Apple membership/Team ID/provisioning/APNs key. The unsigned
+  device archive at `src-tauri/gen/apple/build/arm64/CrossRate.ipa` is not an
+  installable release and is not placed at the release artifact path.
+- **Dokploy deployment**: no host access or domain. The VPS regional Binance/FX
+  check remains outstanding.
+- **Physical devices**: none. Android install was emulator-only; iOS was not
+  installed.
+- **Push delivery**: no Firebase/APNs credentials, so no device push was sent.
+
 
 ## 4. Interfaces and validation
 

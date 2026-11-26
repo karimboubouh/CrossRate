@@ -91,8 +91,23 @@ struct ApiMessage {
     message: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationOpen {
+    pub event_id: String,
+    pub observation_ts: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushState {
+    pub permission: String,
+    pub registered: bool,
+}
+
 pub struct RemoteState {
     http: reqwest::Client,
+    app: RwLock<Option<AppHandle>>,
     credentials: RwLock<Option<StoredCredentials>>,
     local: RwLock<Settings>,
     revision: RwLock<Option<u64>>,
@@ -101,6 +116,9 @@ pub struct RemoteState {
     health: RwLock<Option<RemoteHealth>>,
     last_success_ms: AtomicI64,
     last_error: RwLock<Option<String>>,
+    last_push_token: RwLock<Option<String>>,
+    push_permission: RwLock<Option<String>>,
+    opened_event: RwLock<Option<NotificationOpen>>,
     /// Coalesces the five-second client refresh and manual refresh requests.
     sync_lock: Mutex<()>,
 }
@@ -109,6 +127,7 @@ impl RemoteState {
     pub fn new(local: Settings, http: reqwest::Client) -> Self {
         Self {
             http,
+            app: RwLock::new(None),
             credentials: RwLock::new(None),
             local: RwLock::new(local),
             revision: RwLock::new(None),
@@ -117,6 +136,9 @@ impl RemoteState {
             health: RwLock::new(None),
             last_success_ms: AtomicI64::new(0),
             last_error: RwLock::new(None),
+            last_push_token: RwLock::new(None),
+            push_permission: RwLock::new(None),
+            opened_event: RwLock::new(None),
             sync_lock: Mutex::new(()),
         }
     }
@@ -124,6 +146,7 @@ impl RemoteState {
     /// Load the token from Keychain/Keystore at app start. No network request:
     /// the first screen refresh performs the authenticated check.
     pub async fn restore(&self, app: &AppHandle) {
+        *self.app.write().await = Some(app.clone());
         let request = CredentialKeyRequest {
             key: CREDENTIAL_KEY.to_string(),
         };
@@ -219,6 +242,7 @@ impl RemoteState {
         *self.remote_settings.write().await = Some(settings.settings);
         self.last_success_ms.store(now_ms(), Ordering::Relaxed);
         *self.last_error.write().await = None;
+        self.register_push().await;
         Ok(self.status().await)
     }
 
@@ -354,6 +378,7 @@ impl RemoteState {
     /// Fetch a fresh server snapshot. On failure the last snapshot (with its
     /// original timestamp) is returned and health reports the outage.
     pub async fn get_snapshot(&self) -> Result<Option<Snapshot>, String> {
+        self.sync_push().await;
         match self.sync_snapshot().await {
             Ok(snapshot) => Ok(snapshot),
             Err(error) => {
@@ -376,6 +401,92 @@ impl RemoteState {
 
     pub async fn monitor_health(&self) -> Option<RemoteHealth> {
         self.health.read().await.clone()
+    }
+
+    /// Consume a notification tap exactly once. The UI opens the dashboard and
+    /// immediately refreshes when this returns an event.
+    pub async fn take_notification_open(&self) -> Option<NotificationOpen> {
+        self.opened_event.write().await.take()
+    }
+
+    pub async fn push_state(&self) -> PushState {
+        PushState {
+            permission: self
+                .push_permission
+                .read()
+                .await
+                .clone()
+                .unwrap_or_else(|| "unknown".to_string()),
+            registered: self.last_push_token.read().await.is_some(),
+        }
+    }
+
+    /// Register/refresh the native push token with the server. Native tokens
+    /// arrive asynchronously, so this is called from each visible refresh.
+    async fn sync_push(&self) {
+        let Some(app) = self.app.read().await.clone() else {
+            return;
+        };
+        let Ok(status) = app.crossrate_mobile().push_status() else {
+            return;
+        };
+        *self.push_permission.write().await = Some(status.permission.clone());
+        if let Some(event_id) = status.opened_event_id {
+            *self.opened_event.write().await = Some(NotificationOpen {
+                event_id,
+                observation_ts: status.opened_observation_ts,
+            });
+        }
+        if status.permission != "granted" {
+            return;
+        }
+        let Some(token) = status.token else {
+            return;
+        };
+        if self.last_push_token.read().await.as_deref() == Some(token.as_str()) {
+            return;
+        }
+        let Ok(credentials) = self.credentials().await else {
+            return;
+        };
+        let platform = if cfg!(target_os = "ios") { "ios" } else { "android" };
+        let body = serde_json::json!({
+            "token": token,
+            "platform": platform,
+            "apnsEnvironment": status.apns_environment,
+        });
+        let response = self
+            .http
+            .put(Self::url(&credentials, "/v1/push-token"))
+            .header(reqwest::header::AUTHORIZATION, Self::auth(&credentials))
+            .json(&body)
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await;
+        if let Ok(response) = response {
+            if response.status().is_success() {
+                *self.last_push_token.write().await = Some(token);
+            } else {
+                let detail = api_error(response).await;
+                self.set_error(format!("Could not register notifications: {detail}"))
+                    .await;
+            }
+        }
+    }
+
+    /// Ask the OS for notification permission and start token registration.
+    pub async fn register_push(&self) {
+        if let Some(app) = self.app.read().await.clone() {
+            if let Ok(status) = app.crossrate_mobile().push_register() {
+                if let Some(event_id) = status.opened_event_id {
+                    *self.opened_event.write().await = Some(NotificationOpen {
+                        event_id,
+                        observation_ts: status.opened_observation_ts,
+                    });
+                }
+            }
+            self.sync_push().await;
+        }
     }
 
     pub async fn refresh_now(&self) -> Result<(), String> {
@@ -505,6 +616,28 @@ pub async fn get_monitor_health(
     state: tauri::State<'_, crate::state::AppState>,
 ) -> Result<Option<RemoteHealth>, String> {
     Ok(state.remote.monitor_health().await)
+}
+
+#[tauri::command]
+pub async fn take_notification_open(
+    state: tauri::State<'_, crate::state::AppState>,
+) -> Result<Option<NotificationOpen>, String> {
+    Ok(state.remote.take_notification_open().await)
+}
+
+#[tauri::command]
+pub async fn get_push_status(
+    state: tauri::State<'_, crate::state::AppState>,
+) -> Result<PushState, String> {
+    Ok(state.remote.push_state().await)
+}
+
+#[tauri::command]
+pub async fn register_push(
+    state: tauri::State<'_, crate::state::AppState>,
+) -> Result<(), String> {
+    state.remote.register_push().await;
+    Ok(())
 }
 
 /// Restore credentials once the app state and plugin are ready.

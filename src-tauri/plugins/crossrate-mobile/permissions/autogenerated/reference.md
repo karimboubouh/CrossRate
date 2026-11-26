@@ -7,6 +7,8 @@ Allow the app to store its server credentials in the platform secure store
 - `allow-secure-set`
 - `allow-secure-get`
 - `allow-secure-delete`
+- `allow-push-register`
+- `allow-push-status`
 
 ## Permission Table
 
@@ -16,6 +18,58 @@ Allow the app to store its server credentials in the platform secure store
 <th>Description</th>
 </tr>
 
+
+<tr>
+<td>
+
+`crossrate-mobile:allow-push-register`
+
+</td>
+<td>
+
+Enables the push_register command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`crossrate-mobile:deny-push-register`
+
+</td>
+<td>
+
+Denies the push_register command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`crossrate-mobile:allow-push-status`
+
+</td>
+<td>
+
+Enables the push_status command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`crossrate-mobile:deny-push-status`
+
+</td>
+<td>
+
+Denies the push_status command without any pre-configured scope.
+
+</td>
+</tr>
 
 <tr>
 <td>

@@ -11,7 +11,9 @@ import type {
   ConnectionStatus,
   FiatInfo,
   MonitorHealth,
+  NotificationOpen,
   Platform,
+  PushState,
   Settings,
   Snapshot,
 } from "../types";
@@ -71,6 +73,18 @@ export const api = {
 
   async getMonitorHealth(): Promise<MonitorHealth | null> {
     return invoke<MonitorHealth | null>("get_monitor_health");
+  },
+
+  async getPushStatus(): Promise<PushState> {
+    return invoke<PushState>("get_push_status");
+  },
+
+  async registerPush(): Promise<void> {
+    await invoke("register_push");
+  },
+
+  async takeNotificationOpen(): Promise<NotificationOpen | null> {
+    return invoke<NotificationOpen | null>("take_notification_open");
   },
 
   async listFiats(): Promise<FiatInfo[]> {

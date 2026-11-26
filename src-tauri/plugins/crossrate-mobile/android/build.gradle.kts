@@ -28,5 +28,7 @@ kotlin {
 
 dependencies {
     implementation("androidx.security:security-crypto:1.1.0")
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("com.google.firebase:firebase-messaging:24.1.2")
     implementation(project(":tauri-android"))
 }

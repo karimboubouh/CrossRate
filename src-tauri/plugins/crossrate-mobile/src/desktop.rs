@@ -32,4 +32,18 @@ impl<R: Runtime> CrossrateMobile<R> {
             "secure credential storage is only available on mobile".into(),
         ))
     }
+
+    pub fn push_register(&self) -> crate::Result<PushStatus> {
+        Ok(PushStatus {
+            permission: "unsupported".to_string(),
+            ..PushStatus::default()
+        })
+    }
+
+    pub fn push_status(&self) -> crate::Result<PushStatus> {
+        Ok(PushStatus {
+            permission: "unsupported".to_string(),
+            ..PushStatus::default()
+        })
+    }
 }

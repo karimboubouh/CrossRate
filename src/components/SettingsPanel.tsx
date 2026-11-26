@@ -6,6 +6,7 @@ import type {
   LegSide,
   MonitorHealth,
   PublisherFilter,
+  PushState,
   Settings,
   SideFilters,
 } from "../types";
@@ -190,6 +191,8 @@ export function SettingsPanel({
   isMobile = false,
   health,
   connection,
+  pushState,
+  onEnablePush,
   onDisconnect,
 }: {
   settings: Settings;
@@ -205,6 +208,8 @@ export function SettingsPanel({
   isMobile?: boolean;
   health?: MonitorHealth | null;
   connection?: ConnectionStatus | null;
+  pushState?: PushState | null;
+  onEnablePush?: () => void;
   onDisconnect?: () => void;
 }) {
   const startTab: Tab = TABS.some((item) => item.id === initialTab)
@@ -630,6 +635,25 @@ export function SettingsPanel({
                     {health?.state ?? "waiting"}
                     {health?.revision ? ` · rev ${health.revision}` : ""}
                   </span>
+                </Field>
+                <Field
+                  label="Notifications"
+                  hint={
+                    pushState?.permission === "denied"
+                      ? "Denied in system settings"
+                      : pushState?.registered
+                        ? "Token registered with the server"
+                        : "Permission or token still pending"
+                  }
+                >
+                  <button
+                    type="button"
+                    className="btn ghost small"
+                    onClick={onEnablePush}
+                    disabled={!onEnablePush}
+                  >
+                    {pushState?.permission === "granted" ? "Refresh" : "Enable"}
+                  </button>
                 </Field>
                 <Field label="Last data" hint={health?.lastError ?? undefined}>
                   <span className="server-value">

@@ -39,3 +39,9 @@ CrossRate-*.zip
 
 # Cargo workspace build output
 /target/
+
+# Mobile signing / provider configuration
+google-services.json
+secrets/
+artifacts/mobile/*.apk
+artifacts/mobile/*.ipa

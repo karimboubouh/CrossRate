@@ -5,6 +5,7 @@ import type {
   LegSide,
   MonitorHealth,
   Platform,
+  PushState,
   Settings,
   Snapshot,
 } from "./types";
@@ -31,6 +32,7 @@ export default function App() {
   const [platform, setPlatform] = useState<Platform | null>(null);
   const [connection, setConnection] = useState<ConnectionStatus | null>(null);
   const [health, setHealth] = useState<MonitorHealth | null>(null);
+  const [pushState, setPushState] = useState<PushState | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [connectError, setConnectError] = useState<string | null>(null);
   const isMobile = platform === "ios" || platform === "android";
@@ -158,8 +160,16 @@ export default function App() {
         setVersion(nextVersion);
 
         if (nextPlatform !== "macos") {
-          const nextHealth = await api.getMonitorHealth().catch(() => null);
-          if (!disposed) setHealth(nextHealth);
+          const [nextHealth, nextPush, opened] = await Promise.all([
+            api.getMonitorHealth().catch(() => null),
+            api.getPushStatus().catch(() => null),
+            api.takeNotificationOpen().catch(() => null),
+          ]);
+          if (!disposed) {
+            setHealth(nextHealth);
+            setPushState(nextPush);
+            if (opened) setView("dashboard");
+          }
         }
       } catch (err) {
         if (!disposed) setLoadError(err instanceof Error ? err.message : String(err));
@@ -183,15 +193,20 @@ export default function App() {
       if (cancelled || inFlight) return;
       inFlight = true;
       try {
-        const [nextSnapshot, nextHealth, nextStatus] = await Promise.all([
-          api.getSnapshot(),
-          api.getMonitorHealth(),
-          api.getConnectionStatus(),
-        ]);
+        const [nextSnapshot, nextHealth, nextStatus, nextPush, opened] =
+          await Promise.all([
+            api.getSnapshot(),
+            api.getMonitorHealth(),
+            api.getConnectionStatus(),
+            api.getPushStatus().catch(() => null),
+            api.takeNotificationOpen().catch(() => null),
+          ]);
         if (cancelled) return;
         adoptSnapshot(nextSnapshot);
         setHealth(nextHealth);
         setConnection(nextStatus);
+        setPushState(nextPush);
+        if (opened) setView("dashboard");
       } catch (err) {
         if (!cancelled) {
           setHealth((previous) => ({
@@ -359,8 +374,7 @@ export default function App() {
     }
   }, []);
 
-  const handleDisconnect = useCallback(async () => {
-    try {
+  const handleDisconnect = useCallback(async () => {    try {
       await api.disconnectServer();
       setConnection({
         configured: false,
@@ -377,6 +391,18 @@ export default function App() {
       showToast(err instanceof Error ? err.message : "Could not disconnect", "err");
     }
   }, [showToast]);
+
+  const handleEnablePush = useCallback(async () => {
+    try {
+      await api.registerPush();
+      if (isMobile) {
+        setPushState(await api.getPushStatus().catch(() => null));
+        showToast("Notification registration updated");
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not enable notifications", "err");
+    }
+  }, [isMobile, showToast]);
 
   // Before any settings exist, mobile either has no server configured or its
   // first authenticated fetch failed (server unreachable).
@@ -444,6 +470,8 @@ export default function App() {
           isMobile={isMobile}
           health={health}
           connection={connection}
+          pushState={pushState}
+          onEnablePush={() => void handleEnablePush()}
           initialTab={previewParams?.get("tab") ?? undefined}
           onEdit={() => setError(null)}
           onSave={(next) => void handleSave(next)}

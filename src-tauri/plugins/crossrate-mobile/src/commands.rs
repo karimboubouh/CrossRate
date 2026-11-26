@@ -27,3 +27,13 @@ pub(crate) async fn secure_delete<R: Runtime>(
 ) -> Result<()> {
     app.crossrate_mobile().secure_delete(payload)
 }
+
+#[command]
+pub(crate) async fn push_register<R: Runtime>(app: AppHandle<R>) -> Result<PushStatus> {
+    app.crossrate_mobile().push_register()
+}
+
+#[command]
+pub(crate) async fn push_status<R: Runtime>(app: AppHandle<R>) -> Result<PushStatus> {
+    app.crossrate_mobile().push_status()
+}

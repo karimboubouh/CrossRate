@@ -3,7 +3,8 @@
 use clap::{Parser, Subcommand};
 use crossrate_server::db::Db;
 use crossrate_server::monitor::LiveMarket;
-use crossrate_server::push::{DisabledSender, Dispatcher};
+use crossrate_server::providers;
+use crossrate_server::push::Dispatcher;
 use crossrate_server::state::AppState;
 use std::sync::Arc;
 use tracing_subscriber::EnvFilter;
@@ -135,22 +136,36 @@ async fn administer(db_path: &str, action: DeviceAction) -> anyhow::Result<()> {
 }
 
 async fn serve(db_path: &str, bind: &str) -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    if std::env::var("CROSSRATE_LOG_FORMAT")
+        .map(|value| value.eq_ignore_ascii_case("json"))
+        .unwrap_or(false)
+    {
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .json()
+            .init();
+    } else {
+        tracing_subscriber::fmt().with_env_filter(filter).init();
+    }
 
     let db = Db::open(db_path).await?;
     let market = Arc::new(LiveMarket::new(crossrate_core::http::client()));
-    let state = AppState::new(db, market, false);
+    let (push_sender, push_configured) = providers::sender_from_env();
+    if !push_configured {
+        tracing::warn!(
+            "APNs/FCM credentials are not configured; alerts will be persisted but not delivered"
+        );
+    }
+    let state = AppState::new(db, market, push_configured);
 
     let started = state.start_all_monitors().await?;
     tracing::info!(db = %db_path, monitors = started, "monitors started");
 
     let dispatcher = Dispatcher::new(
         state.db.clone(),
-        Arc::new(DisabledSender),
+        push_sender,
         state.push_wake.clone(),
     );
     let dispatcher_task = tokio::spawn(dispatcher.run());

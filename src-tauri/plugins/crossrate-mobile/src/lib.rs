@@ -39,7 +39,9 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
         .invoke_handler(tauri::generate_handler![
             commands::secure_set,
             commands::secure_get,
-            commands::secure_delete
+            commands::secure_delete,
+            commands::push_register,
+            commands::push_status
         ])
         .setup(|app, api| {
             #[cfg(mobile)]
