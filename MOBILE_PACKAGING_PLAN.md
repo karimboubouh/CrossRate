@@ -161,7 +161,7 @@ Implemented in `crates/crossrate-server`:
 - Upstream gate: max 4 concurrent polls, deterministic 0–3 s per-device startup stagger, and a shared 429/418 cooldown of up to 60 s across all monitors.
 - A failed poll preserves alert state and stale snapshot with its original timestamp. Settings changed during a poll are discarded by re-reading the revision.
 - Push events are inserted in the same SQLite transaction as the snapshot and crossing state. Each event keeps a stable `evt_…` ID across retries, expires 60 s after observation, retries transient failures with bounded backoff, and marks a provider-rejected token invalid until the client re-registers.
-- Push transport is behind a `PushSender` trait. The shipped binary currently uses `DisabledSender`; real APNs/FCM senders are Milestone 5. No alert is queued unless the device has a valid registered token.
+- Push transport is behind a `PushSender` trait. In Milestone 2 it was a `DisabledSender`; APNs/FCM/ntfy senders were added in Milestone 5. No alert is queued unless the device has a valid registered token.
 
 Verification evidence:
 
@@ -202,7 +202,7 @@ service restart                 device A kept alertActive=true, alertCount=1,
 Remaining Milestone 2 blockers/limitations:
 
 - **Dokploy access is unavailable.** The service has not been deployed to the VPS, and the VPS-specific Binance/FX reachability check (regional 451/blocking) is unverified. Local live retrieval works.
-- APNs/FCM delivery is not claimed here: `pushConfigured` is `false` and the sender is a placeholder until Milestone 5 credentials and native registration exist.
+- APNs/FCM device delivery was not claimed at Milestone 2; the sender was a placeholder then. Milestone 5 added APNs/FCM/ntfy senders and the ntfy fallback was verified at provider level.
 - Alert queuing requires a registered push token; therefore live checks above produced no push events by design.
 
 
@@ -445,7 +445,7 @@ Sign the APK with a persistent release key and verify its signature. Export and 
   - installed/launched on arm64 emulator.
 - **Signed iOS development IPA** (free Personal Team):
   - `artifacts/mobile/CrossRate-0.1.2-ios-signed-dev.ipa`
-  - SHA-256 `8c6d99b33926c625300f87f371e24165b16e884075453eb52355882c8688760c`
+  - SHA-256 `d4b7a7508760fbb9a63fcb683f29c2216e5d331c0d501c856cd1205d7ff60697`
   - signed by `Apple Development: boubouh.karim@gmail.com`, team `7869M78A5Z`
   - profile expires **2026-12-04**, provisioned device `00008130-0001056C1061401C` (“Karim’s iPhone”)
   - **no `aps-environment`**: a Personal Team cannot provision Push Notifications
