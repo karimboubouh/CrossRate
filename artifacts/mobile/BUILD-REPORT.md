@@ -13,7 +13,7 @@ in the repository log at handoff.
 | `CrossRate-0.1.2-ios-signed-dev.ipa` | **Signed development IPA** | Device-specific install; 7-day profile |
 
 ```text
-99d7af0bea4f7157dc53a6adacdd34ec854061dc7940854751dd9a4bd484b080  CrossRate-0.1.2-android-arm64.apk
+aaf5693965f0e7dcaedc3873f59a6ce0e0737c5552a365203ab8a052edc793f5  CrossRate-0.1.2-android-arm64.apk
 8c6d99b33926c625300f87f371e24165b16e884075453eb52355882c8688760c  CrossRate-0.1.2-ios-signed-dev.ipa
 ```
 
@@ -52,7 +52,9 @@ report are tracked; verify with:
   still installs and uses the ntfy fallback.
 - Signed simulator build (`aarch64-sim`, ad-hoc signed by Xcode) was installed and
   verified on iPhone 17 / iOS 27.2: live server data, Keychain persistence,
-  offline cache and recovery, no crashes.
+  offline cache, cold-start offline dashboard, recovery, no crashes.
+- `crossrate://dashboard` deep link verified on Android emulator: resolves to
+  `com.crossrate.mobile/.MainActivity`. The iOS scheme is present in Info.plist.
 - The physical iPhone was not connected, so no physical install was performed.
 
 ## Push and notifications

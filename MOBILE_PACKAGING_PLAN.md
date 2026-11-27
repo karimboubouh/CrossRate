@@ -334,6 +334,9 @@ Launch with a debug-only credential seed using the real server URL/token:
 Plain relaunch without the seed (cold start):
   dashboard opened directly from Keychain credentials; j=2.913, live offers
   no connection screen, no Keychain error
+Cold start while the server is down:
+  cached dashboard + "Offline" banner with the original snapshot time
+  (persisted mobile-cache.json), no connect screen
 ```
 
 The seed hook is `#[cfg(debug_assertions)]` only, reads
@@ -394,6 +397,9 @@ Verification:
   `push-token=204`, test alert enqueued, then a poll of the topic returned a
   message with title `AED → MAD · 2.934`, priority 4, `tags=["moneybag"]`, and
   `click="crossrate://dashboard"`.
+- Final APK deep link verified on the emulator:
+  `adb shell am start -a VIEW -d crossrate://dashboard` resolves to
+  `com.crossrate.mobile/.MainActivity`.
 - Android permission prompt observed; missing Firebase configuration handled
   without crash.
 - **Device push delivery was not observed**; installing the ntfy app and
@@ -434,7 +440,7 @@ Sign the APK with a persistent release key and verify its signature. Export and 
   restore, rollback, signing and recovery commands.
 - **Signed Android release APK**:
   - `artifacts/mobile/CrossRate-0.1.2-android-arm64.apk`
-  - SHA-256 `99d7af0bea4f7157dc53a6adacdd34ec854061dc7940854751dd9a4bd484b080`
+  - SHA-256 `aaf5693965f0e7dcaedc3873f59a6ce0e0737c5552a365203ab8a052edc793f5`
   - certificate `CN=CrossRate, OU=Mobile, O=CrossRate, L=Dubai, C=AE`
   - installed/launched on arm64 emulator.
 - **Signed iOS development IPA** (free Personal Team):
