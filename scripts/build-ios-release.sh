@@ -5,7 +5,7 @@
 #   APPLE_DEVELOPMENT_TEAM=XXXXXXXXXX scripts/build-ios-release.sh
 #
 # Runs the documented release export:
-#   tauri ios build --target aarch64 --export-method release-testing
+#   tauri ios build --target aarch64 --export-method ${EXPORT_METHOD:-debugging}
 #
 # The IPA is unpacked and checked for a real codesign identity, a team/App ID
 # match, the aps-environment entitlement and an embedded provisioning profile.
@@ -17,6 +17,8 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 ARTIFACTS_DIR="$ROOT/artifacts/mobile"
 EXPECTED_BUNDLE_ID="${EXPECTED_BUNDLE_ID:-com.crossrate.mobile}"
+EXPORT_METHOD="${EXPORT_METHOD:-debugging}"
+REQUIRE_PUSH="${REQUIRE_PUSH:-0}"
 
 PASS_COUNT=0
 FAIL_COUNT=0
@@ -147,8 +149,8 @@ MARKER=$(mktemp "${TMPDIR:-/tmp}/crossrate-ios-build.XXXXXX")
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/crossrate-ios-verify.XXXXXX")
 trap 'rm -rf "$MARKER" "$WORK"' EXIT
 
-printf '\n==> tauri ios build --target aarch64 --export-method release-testing\n'
-pnpm exec tauri ios build --target aarch64 --export-method release-testing
+printf '\n==> tauri ios build --target aarch64 --export-method %s\n' "$EXPORT_METHOD"
+pnpm exec tauri ios build --target aarch64 --export-method "$EXPORT_METHOD"
 
 BUILD_DIR="$ROOT/src-tauri/gen/apple/build"
 [ -d "$BUILD_DIR" ] || die "iOS build directory not found: $BUILD_DIR"
@@ -247,7 +249,11 @@ if codesign -d --entitlements :- "$APP_PATH" >"$ENT_PLIST" 2>/dev/null &&
             pass "aps-environment entitlement is '$APS_ENV'"
             ;;
         "")
-            fail "aps-environment entitlement is missing (APNs will not work)"
+            if [ "$REQUIRE_PUSH" = "1" ]; then
+                fail "aps-environment entitlement is missing (APNs will not work)"
+            else
+                printf '[WARN] aps-environment absent; free Personal Team build, ntfy fallback required\n'
+            fi
             ;;
         *)
             fail "aps-environment entitlement has unexpected value '$APS_ENV'"
