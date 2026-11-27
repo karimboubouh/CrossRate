@@ -19,6 +19,17 @@ pub struct Db {
 
 type DbResult<T> = Result<T, sqlx::Error>;
 
+/// Outcome of persisting one poll result.
+///
+/// A monitor only owns a result while the settings revision it polled with is
+/// still current. If a save or revocation landed while the network request was
+/// in flight the result is stale and must be discarded rather than written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordPollOutcome {
+    Recorded,
+    Superseded,
+}
+
 fn decode<T: serde::de::DeserializeOwned>(json: &str) -> sqlx::Result<T> {
     serde_json::from_str(json).map_err(|error| sqlx::Error::Decode(Box::new(error)))
 }
@@ -185,7 +196,7 @@ impl Db {
         // Revocation must also stop anything still queued for this device.
         sqlx::query(
             "UPDATE push_events SET status = 'failed', last_error = 'device revoked'
-             WHERE device_id = ? AND status = 'pending'",
+             WHERE device_id = ? AND status IN ('pending', 'sending')",
         )
         .bind(device_id)
         .execute(&mut *tx)
@@ -223,7 +234,10 @@ impl Db {
         settings: &RemoteSettings,
     ) -> DbResult<SaveSettingsResult> {
         let now = now_ms();
-        let mut tx = self.pool.begin().await?;
+        // `BEGIN IMMEDIATE` takes the write lock up front. Without it two
+        // concurrent saves can both take a read snapshot and the loser fails
+        // with SQLITE_BUSY_SNAPSHOT instead of observing the new revision.
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
 
         let device = sqlx::query("SELECT revoked_at, settings_rev FROM devices WHERE id = ?")
             .bind(device_id)
@@ -287,6 +301,25 @@ impl Db {
             .await?;
         }
 
+        // A queued alert belongs to the configuration that produced it. Drop
+        // anything still undelivered when the pair changes or notifications are
+        // switched off, so an old-pair alert cannot arrive after the new save.
+        if pair_changed || !settings.alert_notification {
+            let reason = if pair_changed {
+                "settings changed: trading pair replaced"
+            } else {
+                "settings changed: notifications disabled"
+            };
+            sqlx::query(
+                "UPDATE push_events SET status = 'failed', last_error = ?
+                 WHERE device_id = ? AND status IN ('pending', 'sending')",
+            )
+            .bind(reason)
+            .bind(device_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+
         tx.commit().await?;
         Ok(SaveSettingsResult::Updated(next_revision))
     }
@@ -321,6 +354,11 @@ impl Db {
 
     /// Persist one poll: snapshot, crossing state and (optionally) the pending
     /// push event, all in one transaction before any delivery attempt.
+    ///
+    /// The settings revision and device revocation are re-checked *inside* the
+    /// same immediate transaction that writes them. A result produced against a
+    /// superseded configuration is discarded as a whole, so it can never
+    /// resurrect a snapshot or alert cleared by a concurrent settings save.
     pub async fn record_poll(
         &self,
         device_id: &str,
@@ -328,11 +366,26 @@ impl Db {
         snapshot: &Snapshot,
         alert: &AlertState,
         push: Option<&PushDraft>,
-    ) -> DbResult<()> {
+    ) -> DbResult<RecordPollOutcome> {
         let now = now_ms();
         let json =
             serde_json::to_string(snapshot).map_err(|error| sqlx::Error::Decode(Box::new(error)))?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+
+        let device = sqlx::query("SELECT revoked_at, settings_rev FROM devices WHERE id = ?")
+            .bind(device_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let Some(device) = device else {
+            tx.rollback().await?;
+            return Ok(RecordPollOutcome::Superseded);
+        };
+        let revoked = device.get::<Option<i64>, _>("revoked_at").is_some();
+        let current = device.get::<i64, _>("settings_rev") as u64;
+        if revoked || current != revision {
+            tx.rollback().await?;
+            return Ok(RecordPollOutcome::Superseded);
+        }
 
         sqlx::query(
             "INSERT INTO snapshots (device_id, json, ts, updated_at) VALUES (?, ?, ?, ?)
@@ -376,8 +429,7 @@ impl Db {
         }
 
         tx.commit().await?;
-        let _ = revision; // revision is already persisted with the settings row
-        Ok(())
+        Ok(RecordPollOutcome::Recorded)
     }
 
     pub async fn enqueue_push(
@@ -505,10 +557,14 @@ impl Db {
     }
 
     pub async fn mark_push_sent(&self, event_id: &str) -> DbResult<()> {
-        sqlx::query("UPDATE push_events SET status = 'sent' WHERE id = ?")
-            .bind(event_id)
-            .execute(&self.pool)
-            .await?;
+        // Terminal transition: never rewrite an event that was revoked, failed
+        // or expired between selection and delivery.
+        sqlx::query(
+            "UPDATE push_events SET status = 'sent' WHERE id = ? AND status IN ('pending', 'sending')",
+        )
+        .bind(event_id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -532,19 +588,25 @@ impl Db {
     }
 
     pub async fn fail_push(&self, event_id: &str, error: &str) -> DbResult<()> {
-        sqlx::query("UPDATE push_events SET status = 'failed', last_error = ? WHERE id = ?")
-            .bind(error)
-            .bind(event_id)
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "UPDATE push_events SET status = 'failed', last_error = ?
+             WHERE id = ? AND status IN ('pending', 'sending')",
+        )
+        .bind(error)
+        .bind(event_id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
     pub async fn expire_push(&self, event_id: &str) -> DbResult<()> {
-        sqlx::query("UPDATE push_events SET status = 'expired', last_error = 'expired' WHERE id = ?")
-            .bind(event_id)
-            .execute(&self.pool)
-            .await?;
+        sqlx::query(
+            "UPDATE push_events SET status = 'expired', last_error = 'expired'
+             WHERE id = ? AND status IN ('pending', 'sending')",
+        )
+        .bind(event_id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 

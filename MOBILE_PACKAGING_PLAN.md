@@ -54,8 +54,8 @@ Local tooling already present: Xcode, CocoaPods, Rust, pnpm, JDK 21, Android SDK
 Release prerequisites to be supplied by Karim:
 
 - Dokploy application access and a hostname for the HTTPS service.
-- Active paid Apple Developer membership; currently unconfirmed.
-- Apple Team ID, registered iPhone, provisioning, and APNs credentials.
+- Apple signing: a Personal Team certificate/profile is available; paid membership is still required for APNs/TestFlight/release-testing.
+- Registered iPhone UDID `00008130-0001056C1061401C`; APNs key remains optional/paid.
 - Firebase project and Android application configuration.
 - Android release keystore, created securely if none exists.
 
@@ -254,11 +254,12 @@ pnpm tauri android build --debug --apk --target aarch64     succeeds
 adb install + am start                                      installs and launches
   no FATAL/panic in logcat; visible opaque full-screen surface
   screenshot: dashboard renders with safe-area spacing
-pnpm tauri ios build --debug --target aarch64 --no-sign     builds unsigned IPA
-  com.crossrate.mobile, arm64, empty signing identity
+pnpm tauri ios build --debug --target aarch64 --no-sign     builds an unsigned archive (historical)
+pnpm tauri ios build --target aarch64 --export-method debugging (final, Personal Team)
+  com.crossrate.mobile, arm64, Apple Development signature, 7-day profile
 ```
 
-Blockers: **Apple Developer membership, Team ID, provisioning and a registered iPhone are unavailable**, so no signed installable IPA exists. **No physical Android/iPhone was available**; emulator/simulator verification only. The iOS simulator runtime was initially missing (27.2 SDK vs 26.5 runtime); it was installed during Milestone 4 and the signed simulator build now runs.
+Blockers: a paid Apple Developer Program membership is required for direct APNs push; the available Personal Team now produces a signed development IPA (7-day profile, no push entitlement). **No physical Android/iPhone was available during implementation**; emulator/simulator verification only; the signed IPA is ready for Karim’s registered iPhone. The iOS simulator runtime was initially missing (27.2 SDK vs 26.5 runtime); it was installed during Milestone 4 and the simulator build runs.
 
 ### Milestone 4 — Connect the mobile interface
 
@@ -285,7 +286,7 @@ Retain the existing dashboard and settings components with platform-aware behavi
 Implementation:
 
 - Mobile transport in `src-tauri/src/remote.rs`; the existing frontend API command names (`get_settings`, `get_snapshot`, `save_settings`, `refresh_now`, `discover_pay_methods`, `test_alert`) now dispatch to the server on iOS/Android and to local state on macOS. The bearer token is never returned to JavaScript or written to the settings file.
-- Local native plugin `tauri-plugin-crossrate-mobile`: iOS Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) and Android Keystore-backed `EncryptedSharedPreferences`. Rust-to-native calls verified at runtime on Android; the Swift implementation is linked into the unsigned iOS archive.
+- Local native plugin `tauri-plugin-crossrate-mobile`: iOS Keychain (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) and Android Keystore-backed `EncryptedSharedPreferences`. Rust-to-native calls verified at runtime on Android; the Swift implementation is linked into the iOS device/simulator builds.
 - First-run `ConnectionScreen`: HTTPS URL (plain HTTP allowed only for localhost / 10.0.2.2 development), device token, connect failure detail, and disconnect.
 - Settings remain server-authoritative. Saves carry the revision; the UI keeps unsaved edits when the server rejects or is unreachable. Theme and sound choice remain local; the remote settings type excludes them.
 - Mobile refresh runs every 5 s only while the document is visible, stops in the background, and refreshes immediately on return. Cached snapshots keep their original timestamp; an outage shows `Offline`, the cached snapshot time, and the server error.
@@ -342,9 +343,8 @@ release builds and replaces only keyboard automation, not the application path.
 
 iOS limitations/blockers:
 
-- The generated device IPA is an **unsigned archive fragment**, not an installable
-  build. Apple membership/Team ID/provisioning/APNs credentials and a physical
-  iPhone remain unavailable, so no signed IPA or physical push can be claimed.
+- A signed development IPA now exists (free Personal Team, 7-day profile, device-specific). It has no `aps-environment` because the Personal Team cannot provision Push Notifications; direct APNs remains blocked. The free ntfy fallback is the working delivery path.
+- A physical iPhone install/push observation is still required; the phone was not connected during the build.
 - The iOS 27.2 simulator runtime was installed successfully after freeing disk
   space; the signed simulator build runs and persists credentials.
 - iOS configuration editing was not exercised end-to-end through touch input
@@ -373,46 +373,33 @@ Create a local Tauri mobile plugin for native push registration, permission stat
 
 **Acceptance:** A server-generated test alert reaches each locked physical device and opens CrossRate correctly. Follow with a controlled crossing through the real engine and provider path. [APNs registration](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns), [FCM Android setup](https://firebase.google.com/docs/cloud-messaging/android/get-started)
 
-**Milestone 5 status — implemented; live delivery blocked by missing credentials/devices (2026-11-26).**
+**Milestone 5 status — free fallback implemented; native APNs/FCM delivery blocked by paid credentials (2026-11-26/27).**
+
+Given the explicit decision not to pay for Apple/Firebase, the lowest-config path is **ntfy**: no account, one unguessable topic per phone, visible high-priority notification, and a `crossrate://dashboard` click target that opens CrossRate.
 
 Implemented:
+- ntfy sender (`crates/crossrate-server/src/ntfy.rs`) publishing JSON to a configurable base URL, optional Bearer token, topic validation, expiry check, transient/permanent error mapping.
+- Service routes `platform="ntfy"` tokens; APNs/FCM remain optional and a partial/invalid provider no longer disables ntfy.
+- Mobile app: Settings → Alerts → Server → **Use ntfy** creates `cr-…` topic, stores it in Keychain/Keystore, registers `PUT /v1/push-token` as platform ntfy, and supports **Refresh topic** rotation (resubscribe required).
+- iOS `crossrate://` URL scheme and Android VIEW intent filter added.
+- Docker Compose defaults `CROSSRATE_NTFY_URL=https://ntfy.sh`; set it empty to disable.
 
-- Server APNs HTTP/2 sender (`provider-token` JWT ES256, cached, chosen sandbox/production URL, topic, expiration, alert+sound payload with `eventId`, `observationTs`, `kind`). Error mapping distinguishes bad/unregistered tokens from transient throttling.
-- Server FCM HTTP v1 sender (service-account RS256 OAuth token cache, data-only high-priority message, TTL derived from the 60 s expiry). Invalid/unregistered tokens map to `InvalidToken`; 429/5xx retry.
-- Provider credentials load only from environment/protected files; a partial provider is disabled with a warning instead of half-starting. `/healthz` reports `pushConfigured`.
-- Existing dispatcher keeps stable event IDs, retries transient failures until expiry, disables rejected tokens until re-registration, and fails revoked-device events.
-- Native plugin now exposes `push_register` / `push_status` in addition to secure credentials.
-  - iOS: APNs registration, notification authorization, foreground presentation (one banner/sound), notification-tap capture, profile/entitlement-derived APNs environment, and ownership of `UNUserNotificationCenter` plus APNs app-delegate callbacks.
-  - Android: FCM data-message service, notification channel, POST_NOTIFICATIONS request, token storage, a single visible notification, and a transparent tap trampoline that records `eventId` then opens the dashboard.
-- Rust mobile transport polls native push status on each visible refresh: registers/replaces the server token, records taps, exposes permission/registration state, and consumes a tap once to open the dashboard.
+Native APNs/FCM remain implemented but cannot be used with a Personal Team / no Firebase project.
 
 Verification:
+- Server unit tests cover ntfy topic/error handling; 20 service integration
+  tests cover retry/expiry/invalid tokens, concurrent saves, superseded polls,
+  duplicate-monitor prevention, registry cleanup and push cancellation.
+- **ntfy provider end-to-end** against public ntfy.sh:
+  `push-token=204`, test alert enqueued, then a poll of the topic returned a
+  message with title `AED → MAD · 2.934`, priority 4, `tags=["moneybag"]`, and
+  `click="crossrate://dashboard"`.
+- Android permission prompt observed; missing Firebase configuration handled
+  without crash.
+- **Device push delivery was not observed**; installing the ntfy app and
+  subscribing is required. The signed IPA has no `aps-environment` (Apple strips
+  it for a Personal Team).
 
-```text
-cargo test -p crossrate-server
-  provider error-mapping unit tests (APNs + FCM)
-  existing 12 service integration tests still pass (retry, expiry, invalid
-  token, push-token validation/test-alert enqueue)
-
-pnpm tauri android build --debug --apk --target aarch64      succeeds with FCM code
-Android emulator: POST_NOTIFICATIONS prompt observed; push_register/status callable;
-  missing Firebase config is handled without a crash
-pnpm tauri ios build --debug --target aarch64 --no-sign        succeeds
-  unsigned archive contains CrossrateMobilePlugin and push methods
-```
-
-Not verified / blockers:
-
-- **No APNs .p8 key, Apple Team ID, provisioning profile, or registered iPhone.**
-- **No Firebase project / google-services.json / FCM service account.**
-- Therefore no FCM/APNs token was obtained, no test push was sent, and no
-  background/locked-screen notification was observed. Server provider acceptance
-  is distinct from device delivery and is not claimed.
-- The iOS notification delegate/swizzling path compiles and links but was not
-  exercised at runtime (simulator runtime pending; physical device unavailable).
-- `tauri-plugin-notification` remains installed for local desktop notifications.
-  The custom plugin sets the iOS notification-center delegate after initialization;
-  this ordering should be re-checked on a signed device build.
 
 
 ### Milestone 6 — Deploy and produce release artifacts
@@ -445,36 +432,40 @@ Sign the APK with a persistent release key and verify its signature. Export and 
   volume, healthcheck, protected APNs/FCM secret files, Dokploy HTTPS domain to 8080.
 - `docs/DEPLOYMENT.md`: exact deployment, provider setup, device rotation, backup/
   restore, rollback, signing and recovery commands.
-- Android release signing: generated a 4096-bit RSA release key outside Git at
-  `~/.crossrate/release/`, wired Gradle through a gitignored `keystore.properties`,
-  and built a **signed** arm64 release APK:
+- **Signed Android release APK**:
   - `artifacts/mobile/CrossRate-0.1.2-android-arm64.apk`
+  - SHA-256 `99d7af0bea4f7157dc53a6adacdd34ec854061dc7940854751dd9a4bd484b080`
   - certificate `CN=CrossRate, OU=Mobile, O=CrossRate, L=Dubai, C=AE`
-  - SHA-256 `418ddc5a2f1134a106e3bb8af5ea94adc45b58085ed960cbe1034484b17c4d0a`
-  - APK SHA-256 recorded in `SHA256SUMS`
-  - installed and launched on the arm64 emulator; package `com.crossrate.mobile`,
-    version 0.1.2, minSdk 29, one `lib/arm64-v8a/libcrossrate_lib.so`.
-- `artifacts/mobile/BUILD-REPORT.md` records commands, toolchain, artifact hashes,
-  what was installed, and what is explicitly not claimed.
+  - installed/launched on arm64 emulator.
+- **Signed iOS development IPA** (free Personal Team):
+  - `artifacts/mobile/CrossRate-0.1.2-ios-signed-dev.ipa`
+  - SHA-256 `8c6d99b33926c625300f87f371e24165b16e884075453eb52355882c8688760c`
+  - signed by `Apple Development: boubouh.karim@gmail.com`, team `7869M78A5Z`
+  - profile expires **2026-12-04**, provisioned device `00008130-0001056C1061401C` (“Karim’s iPhone”)
+  - **no `aps-environment`**: a Personal Team cannot provision Push Notifications
+  - not installed on the physical phone (device unavailable/not connected)
+- `artifacts/mobile/SHA256SUMS` lists both artifacts; `BUILD-REPORT.md` records details.
 - `docker compose -f docker-compose.dokploy.yml config` exits 0 with temporary
   secret files (one replica, `/data` volume, port 8080, stop-first update policy).
   Compose itself warns that `deploy.update_config` is Swarm-only; Dokploy must
   still ensure a single replica and stop-before-start on redeploy.
-- Docker image build validation was attempted twice; Docker Desktop returned
-  `read-only file system` for its buildkit/containerd metadata and then failed to
-  start after a restart. **The image was not built or deployed here**; this is a
-  local Docker Desktop storage failure, not a Rust/service build failure.
+- Docker image `crossrate-server:dockercheck` was built locally, but Docker
+  Desktop/containerd then returned `read-only file system`, so the image could not
+  be run/deployed here. Compose config validates.
 
 Not delivered / blockers:
 
-- **Signed IPA**: no Apple membership/Team ID/provisioning/APNs key. The unsigned
-  device archive at `src-tauri/gen/apple/build/arm64/CrossRate.ipa` is not an
-  installable release and is not placed at the release artifact path.
+- **Direct APNs push**: paid Apple Developer Program membership and APNs key are
+  required. The signed free IPA has no push entitlement; use the ntfy fallback.
+- **Direct FCM push**: Firebase project/config/service account are required; ntfy
+  needs none.
 - **Dokploy deployment**: no host access or domain. The VPS regional Binance/FX
   check remains outstanding.
-- **Physical devices**: none. Android install was emulator-only; iOS was not
-  installed.
-- **Push delivery**: no Firebase/APNs credentials, so no device push was sent.
+- **Physical-device verification**: Android install was emulator-only; the signed
+  iOS IPA was not installed on Karim’s iPhone because it was not connected.
+- Docker image was built locally (`crossrate-server:dockercheck`) but Docker
+  Desktop storage is corrupted (`read-only file system`), so the image could not
+  be run/deployed here.
 
 
 ## 4. Interfaces and validation
@@ -520,7 +511,7 @@ The implementing agent must:
 
 The task is complete when both signed artifacts install on Karim's devices, each device controls an independent monitor on Dokploy, and background alerts have been observed on both locked phones.
 
-**Handoff assessment (2026-11-26): definition not met.** The core, service, both native projects, remote client, credential storage and push provider code are implemented and tested. A signed Android release APK installs and runs on an emulator, and both native apps show real server data. What remains is external: Apple membership/provisioning/APNs, Firebase/FCM credentials, Dokploy access/domain, and physical devices. Consequently there is no signed IPA, no deployed monitor, and no observed locked-screen push.
+**Handoff assessment (2026-11-27): both signed artifacts exist; device/push verification is external.** The core, service, native projects, remote client, secure storage, ntfy fallback and Android release artifact are implemented. The signed iOS IPA is ready for the registered iPhone. Remaining: install both on the physical phones, observe ntfy locked-screen delivery, connect the iPhone for installation, enroll in the paid Apple program for direct APNs (optional), complete Firebase for direct FCM (optional), and deploy on Dokploy.
 
 
 Missing Apple membership, signing material, deployment access, or physical-device access must be recorded as a concrete release blocker; builds and mocked push tests alone do not establish completion.

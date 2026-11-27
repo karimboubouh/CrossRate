@@ -2,10 +2,15 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Development/release-testing. A distribution provisioning profile and
-	     Xcode's signing step can override this to production. Verify the signed
-	     entitlement before delivery. -->
-	<key>aps-environment</key>
-	<string>development</string>
+	<!--
+	  Free Personal Team builds cannot provision Push Notifications; Xcode rejects
+	  an aps-environment entitlement. Keep this empty for the free development /
+	  ad-hoc IPA and use the ntfy fallback.
+
+	  With a paid Apple Developer team, add:
+	    <key>aps-environment</key>
+	    <string>development</string>
+	  (or production for a distribution profile), then rebuild with APNs credentials.
+	-->
 </dict>
 </plist>

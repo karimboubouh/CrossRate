@@ -18,11 +18,20 @@ COPY src-tauri/plugins/crossrate-mobile/Cargo.toml src-tauri/plugins/crossrate-m
 # needed in this image.
 COPY crates/crossrate-core/src crates/crossrate-core/src
 COPY crates/crossrate-server/src crates/crossrate-server/src
+
+# Cargo parses every workspace member manifest even when building a single
+# package, so the non-service members still need their lib targets to exist on
+# disk. Their sources are never compiled and do not reach the runtime image.
+COPY src-tauri/src src-tauri/src
+COPY src-tauri/build.rs src-tauri/
+COPY src-tauri/plugins/crossrate-mobile/src src-tauri/plugins/crossrate-mobile/src
+COPY src-tauri/plugins/crossrate-mobile/build.rs src-tauri/plugins/crossrate-mobile/
+
 RUN cargo build --release -p crossrate-server --locked
 
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && apt-get install -y --no-install-recommends ca-certificates curl sqlite3 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 crossrate \
     && useradd --system --uid 10001 --gid crossrate --home /data crossrate \

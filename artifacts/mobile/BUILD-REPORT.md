@@ -1,83 +1,96 @@
 # CrossRate mobile build report
 
-Generated: 2026-11-26T05:45:29Z  
-Source commit: `108eb78` plus the Milestone 5/6 working-tree changes described below  
-Version: `0.1.2`
+Generated: 2026-11-27 (final mobile build)  
+Version: `0.1.2`  
+Source: working tree after the ntfy/cache/signing changes; commit hash is recorded
+in the repository log at handoff.
 
 ## Artifacts
 
-| Artifact | Status | Notes |
+| Artifact | Status | Distribution |
 |---|---|---|
-| `CrossRate-0.1.2-android-arm64.apk` | **Signed release APK** | arm64-v8a, minSdk 29, targetSdk 37, release keystore |
-| `SHA256SUMS` | Present | SHA-256 of the APK above |
-| `CrossRate-0.1.2-ios.ipa` | **Not produced** | Apple membership/provisioning/APNs credentials unavailable |
-
-Android APK SHA-256:
+| `CrossRate-0.1.2-android-arm64.apk` | **Signed release APK** | Direct install (`adb install -r`) |
+| `CrossRate-0.1.2-ios-signed-dev.ipa` | **Signed development IPA** | Device-specific install; 7-day profile |
 
 ```text
-abdff98c2f39973312617154c468d6f42f0379ae4f5186246b7d92932764e751  CrossRate-0.1.2-android-arm64.apk
+99d7af0bea4f7157dc53a6adacdd34ec854061dc7940854751dd9a4bd484b080  CrossRate-0.1.2-android-arm64.apk
+8c6d99b33926c625300f87f371e24165b16e884075453eb52355882c8688760c  CrossRate-0.1.2-ios-signed-dev.ipa
 ```
 
-APK signature (public certificate material only):
-
-```text
-V2 Signer: DN: CN=CrossRate, OU=Mobile, O=CrossRate, L=Dubai, C=AE
-SHA-256: 418ddc5a2f1134a106e3bb8af5ea94adc45b58085ed960cbe1034484b17c4d0a
-SHA-1:   2de5ad1a436d0f2058792fd934de9709e90d7243
-```
-
-The release keystore and passwords are stored outside Git under
-`~/.crossrate/release/`; `src-tauri/gen/android/keystore.properties` is ignored.
-Losing that keystore changes the update identity.
-
-## Verification performed
-
-- `pnpm build`: TypeScript + Vite production build passes.
-- `cargo test --workspace`: core 47 passed (2 live tests ignored), service unit
-  6 passed, service integration 12 passed, Tauri host tests pass.
-- Package: `com.crossrate.mobile`, versionName `0.1.2`, minSdk 29, arm64-v8a.
-- APK installed on an arm64 API 36 emulator with no crash; connection screen
-  rendered after a clean install. The same signed artifact is the final build in
-  this report.
-- Earlier debug build (same app code) was used for the full Milestone 4 run:
-  real server data, Keychain/Keystore persistence, settings save, offline cache
-  and recovery, Android Back handling.
-- Signed iOS simulator build (`aarch64-sim`) installed on iPhone 17 / iOS 27.2:
-  - real server data rendered (AED→MAD, alert active, live offers)
-  - credentials stored through the Keychain plugin
-  - cold relaunch without a seed opened the dashboard from Keychain
-  - this is a simulator install, not a signed device IPA
-
-- `pnpm tauri ios build --debug --target aarch64 --no-sign` produced an unsigned
-  device archive at `src-tauri/gen/apple/build/arm64/CrossRate.ipa`
-  (`SigningIdentity` empty). It contains the Swift `CrossrateMobilePlugin` and
-  push methods, but it is **not installable** and is not listed as a release
-  artifact.
-- `pnpm tauri ios build --debug --target aarch64-sim` (signed simulator build)
-  and the iOS simulator run are described above.
-- Android notification permission prompt was observed on the emulator.
-- No push delivery was verified: no APNs key, Apple team, Firebase
-  `google-services.json`, or FCM service account was available.
-
-## Build commands
+These binaries are gitignored and distributed out-of-band. `SHA256SUMS` and this
+report are tracked; verify with:
 
 ```bash
-pnpm install
-pnpm build
-cargo test --workspace
-pnpm android:build                 # signed arm64 release APK
-pnpm ios:build                     # would require Apple signing; currently blocked
+(cd artifacts/mobile && shasum -a 256 -c SHA256SUMS)
+./scripts/verify-artifacts.sh artifacts/mobile/CrossRate-0.1.2-android-arm64.apk
 ```
 
-Toolchain: Rust 1.97.1, Node 25.9.0, pnpm 11.12.0, Tauri CLI 2.12.6,
-Xcode 27.2 (27B52), CocoaPods 1.16.2, JDK 21.0.11, Android NDK 27.1.12297006.
+## Android
 
-## Not claimed
+- Package `com.crossrate.mobile`, versionName `0.1.2`, versionCode 1002,
+  minSdk 29, targetSdk 37, single ABI `arm64-v8a`.
+- APK Signature Scheme v2; RSA 4096 release certificate:
+  - `CN=CrossRate, OU=Mobile, O=CrossRate, L=Dubai, C=AE`
+  - cert SHA-256 `418ddc5a2f1134a106e3bb8af5ea94adc45b58085ed960cbe1034484b17c4d0a`
+- Release keystore/passwords live outside Git in `~/.crossrate/release/`;
+  `src-tauri/gen/android/keystore.properties` is gitignored.
+- Installed and launched on an arm64 API 36 emulator; release build is not
+  debuggable and renders the first-run connection screen.
+- Includes the native credential plugin, FCM classes (inert without
+  `google-services.json`), ntfy enrollment, and the `crossrate://` intent filter.
 
-- A signed iOS IPA, TestFlight/App Store build, or physical-device install.
-- APNs or FCM delivery, including locked-screen/background delivery.
-- Dokploy deployment or the VPS regional provider check (Docker Desktop could
-  not start/build in this environment).
-- Android release installation on a physical phone (emulator only).
+## iOS
 
-See `docs/DEPLOYMENT.md` for deployment, signing, rotation, backup and rollback.
+- `com.crossrate.mobile`, 0.1.2, arm64, minimum iOS 16.
+- Signed by `Apple Development: boubouh.karim@gmail.com (F2VZX5DYDD)`, team
+  `7869M78A5Z`, `codesign --verify --deep --strict` passes.
+- Provisioning profile `iOS Team Provisioning Profile: com.crossrate.mobile`
+  (Xcode-managed Personal Team), provisioned device
+  `00008130-0001056C1061401C` (“Karim’s iPhone”), expires **2026-12-04**.
+- **No `aps-environment`**: Personal Teams cannot provision Push Notifications.
+  Xcode strips the entitlement; direct APNs therefore does not work. The app
+  still installs and uses the ntfy fallback.
+- Signed simulator build (`aarch64-sim`, ad-hoc signed by Xcode) was installed and
+  verified on iPhone 17 / iOS 27.2: live server data, Keychain persistence,
+  offline cache and recovery, no crashes.
+- The physical iPhone was not connected, so no physical install was performed.
+
+## Push and notifications
+
+- APNs/FCM code is present and unit/integration tested at the provider-adapter
+  level, but no APNs key, paid team, Firebase config, or FCM service account was
+  available. No APNs/FCM delivery is claimed.
+- **ntfy is the working free fallback** (no accounts): the app creates a
+  per-device `cr-…` topic, the server publishes a high-priority visible message
+  with `crossrate://dashboard`, and the ntfy app displays it while locked.
+  Delivery still depends on installing/subscribing in ntfy and OS settings.
+  Provider acceptance was verified against public ntfy.sh (title/body/priority/
+  click returned by the topic poll); no phone displayed it here.
+- The Android notification permission prompt was observed; missing Firebase
+  configuration is handled without crashing.
+- No locked-screen notification was observed on a physical phone.
+
+## Backend
+
+- `cargo test -p crossrate-server`: 8 provider unit tests and **20 service
+  integration tests** pass (device isolation, restart, retries, expiry, invalid
+  tokens, push-token validation, test-alert enqueue, concurrent settings saves,
+  superseded polls, duplicate-monitor prevention, registry cleanup, cancellation).
+- Live local service verified real Binance/FX data with two independent devices.
+- Docker image `crossrate-server:dockercheck` was built locally, but Docker
+  Desktop/containerd then returned `read-only file system`, so the image could not
+  be run here. Compose config validates (`docker compose ... config`).
+- Dokploy deployment and the VPS regional provider check remain outstanding.
+
+## Toolchain
+
+Rust 1.97.1, Node 25.9.0, pnpm 11.12.0, Tauri CLI 2.12.6, Tauri 2.12.7,
+Xcode 27.2 (27B52), CocoaPods 1.16.2, JDK 21.0.11, Android NDK 27.1.12297006,
+Docker 29.8.2.
+
+## Explicitly not claimed
+
+- A paid/APNs-capable signed IPA or App Store/TestFlight distribution.
+- FCM/APNs delivery or locked-screen delivery on a physical device.
+- Physical installation on either phone.
+- Dokploy deployment.

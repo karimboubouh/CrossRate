@@ -1,10 +1,10 @@
 //! Per-device monitoring tasks and the upstream request gate.
 
-use crate::db::Db;
+use crate::db::{Db, RecordPollOutcome};
 use crate::types::{MonitorHealth, PushDraft};
 use crossrate_core::alert::alert_text;
 use crossrate_core::engine::{
-    fetch_market, finish_poll, AlertState, PollData,
+    fetch_market, finish_poll, PollData,
 };
 use crossrate_core::fx::FxState;
 use crossrate_core::model::Settings;
@@ -121,6 +121,7 @@ fn is_rate_limit(error: &str) -> bool {
 pub struct MonitorHandle {
     pub notify: Arc<Notify>,
     stop: Arc<AtomicBool>,
+    alive: Arc<AtomicBool>,
     health: Arc<RwLock<MonitorHealth>>,
 }
 
@@ -142,9 +143,29 @@ impl MonitorHandle {
         self.stop.load(Ordering::SeqCst)
     }
 
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+
+    /// Identity check so an exiting task can only remove its own registry slot
+    /// and never a replacement started after it.
+    fn same_task(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.alive, &other.alive)
+    }
+
     async fn set_health(&self, update: impl FnOnce(&mut MonitorHealth)) {
         let mut health = self.health.write().await;
         update(&mut health);
+    }
+}
+
+/// Marks a task dead even if it panics, so health/active-count never report a
+/// handle whose task has gone away.
+struct AliveGuard(Arc<AtomicBool>);
+
+impl Drop for AliveGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -154,35 +175,76 @@ pub struct MonitorRegistry {
 }
 
 impl MonitorRegistry {
+    /// Insert a handle atomically. A live handle that is being replaced is
+    /// stopped so it cannot keep polling as an orphan.
     pub async fn insert(&self, device_id: String, handle: MonitorHandle) {
-        self.inner.write().await.insert(device_id, handle);
+        let previous = self.inner.write().await.insert(device_id, handle);
+        if let Some(previous) = previous {
+            previous.stop();
+        }
     }
 
+    /// Notify a live monitor. A missing or exited task reports `false` so the
+    /// caller can start a fresh one.
     pub async fn notify(&self, device_id: &str) -> bool {
-        let inner = self.inner.read().await;
-        match inner.get(device_id) {
-            Some(handle) => {
+        let handle = self.inner.read().await.get(device_id).cloned();
+        match handle {
+            Some(handle) if handle.is_alive() => {
                 handle.notify();
                 true
             }
-            None => false,
+            _ => false,
+        }
+    }
+
+    pub async fn is_alive(&self, device_id: &str) -> bool {
+        self.inner
+            .read()
+            .await
+            .get(device_id)
+            .is_some_and(MonitorHandle::is_alive)
+    }
+
+    /// Drop an exited handle so the next ensure starts a replacement. Only
+    /// removes the entry if it is still dead under the write lock.
+    pub async fn remove_dead(&self, device_id: &str) {
+        let mut inner = self.inner.write().await;
+        if inner.get(device_id).is_some_and(|handle| !handle.is_alive()) {
+            inner.remove(device_id);
+        }
+    }
+
+    /// Called by a task as it exits; removes only its own slot.
+    pub async fn remove_if_same(&self, device_id: &str, handle: &MonitorHandle) {
+        let mut inner = self.inner.write().await;
+        if inner
+            .get(device_id)
+            .is_some_and(|current| current.same_task(handle))
+        {
+            inner.remove(device_id);
         }
     }
 
     pub async fn stop(&self, device_id: &str) {
-        let inner = self.inner.read().await;
-        if let Some(handle) = inner.get(device_id) {
+        let handle = self.inner.read().await.get(device_id).cloned();
+        if let Some(handle) = handle {
             handle.stop();
         }
     }
 
     pub async fn health(&self, device_id: &str) -> Option<MonitorHealth> {
         let handle = self.inner.read().await.get(device_id).cloned()?;
+        if !handle.is_alive() {
+            self.remove_dead(device_id).await;
+            return None;
+        }
         Some(handle.health().await)
     }
 
     pub async fn active_count(&self) -> usize {
-        self.inner.read().await.len()
+        let mut inner = self.inner.write().await;
+        inner.retain(|_, handle| handle.is_alive());
+        inner.len()
     }
 
     pub async fn stop_all(&self) {
@@ -198,6 +260,7 @@ pub struct MonitorDeps {
     pub market: Arc<dyn MarketSource>,
     pub gate: Arc<UpstreamGate>,
     pub push_wake: Arc<Notify>,
+    pub registry: MonitorRegistry,
 }
 
 /// Start an independent monitor task for one device. Polling, settings and
@@ -206,11 +269,14 @@ pub fn spawn(deps: MonitorDeps, device_id: String) -> MonitorHandle {
     let handle = MonitorHandle {
         notify: Arc::new(Notify::new()),
         stop: Arc::new(AtomicBool::new(false)),
+        alive: Arc::new(AtomicBool::new(true)),
         health: Arc::new(RwLock::new(MonitorHealth::default())),
     };
     let task_handle = handle.clone();
+    let alive = handle.alive.clone();
     let id = device_id.clone();
     tokio::spawn(async move {
+        let _alive = AliveGuard(alive);
         run(deps, id, task_handle).await;
     });
     handle
@@ -312,12 +378,22 @@ async fn run(deps: MonitorDeps, device_id: String, handle: MonitorHandle) {
             _ => {}
         }
 
-        let previous = deps.db.load_snapshot(&device_id).await.ok().flatten();
-        let mut alert = deps
-            .db
-            .load_alert_state(&device_id)
-            .await
-            .unwrap_or_else(|_| AlertState::default());
+        let previous = match deps.db.load_snapshot(&device_id).await {
+            Ok(previous) => previous,
+            Err(error) => {
+                tracing::error!(device = %device_id, error = %error, "could not load snapshot");
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+        };
+        let mut alert = match deps.db.load_alert_state(&device_id).await {
+            Ok(alert) => alert,
+            Err(error) => {
+                tracing::error!(device = %device_id, error = %error, "could not load alert state");
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+        };
         let now = now_ms();
         let base_ms = settings.refresh_secs * 1_000;
         let interval_ms = if failures > 0 {
@@ -357,15 +433,28 @@ async fn run(deps: MonitorDeps, device_id: String, handle: MonitorHandle) {
             None
         };
 
-        if let Err(error) = deps
+        match deps
             .db
             .record_poll(&device_id, revision, &result.snapshot, &alert, push.as_ref())
             .await
         {
-            tracing::error!(device = %device_id, error = %error, "could not persist poll");
-        }
-        if push.is_some() {
-            deps.push_wake.notify_one();
+            Ok(RecordPollOutcome::Recorded) => {
+                if push.is_some() {
+                    deps.push_wake.notify_one();
+                }
+            }
+            Ok(RecordPollOutcome::Superseded) => {
+                // A concurrent save or revocation won the race. Nothing from
+                // this result was written and no push was queued.
+                tracing::info!(
+                    device = %device_id,
+                    "poll superseded by a settings change; discarding"
+                );
+                continue;
+            }
+            Err(error) => {
+                tracing::error!(device = %device_id, error = %error, "could not persist poll");
+            }
         }
 
         if failed {
@@ -394,6 +483,12 @@ async fn run(deps: MonitorDeps, device_id: String, handle: MonitorHandle) {
             _ = handle.notify.notified() => {}
         }
     }
+
+    // Remove this task's registry slot (and never a newer replacement's) so
+    // health and active counts only describe live tasks. Mark dead first so a
+    // concurrent ensure replaces this slot instead of trusting it.
+    handle.alive.store(false, Ordering::SeqCst);
+    deps.registry.remove_if_same(&device_id, &handle).await;
 }
 
 #[cfg(test)]

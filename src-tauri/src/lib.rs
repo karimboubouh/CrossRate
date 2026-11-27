@@ -65,6 +65,8 @@ pub fn run() {
             remote::get_push_status,
             #[cfg(mobile)]
             remote::register_push,
+            #[cfg(mobile)]
+            remote::enroll_ntfy,
         ])
         .setup(|app| {
             #[cfg(desktop)]

@@ -99,6 +99,8 @@ pub struct FcmSender {
     config: FcmConfig,
     client: reqwest::Client,
     token: Arc<Mutex<Option<(String, i64)>>>,
+    /// Serializes OAuth refreshes without holding the cache lock across I/O.
+    refresh: Mutex<()>,
 }
 
 impl FcmSender {
@@ -110,17 +112,34 @@ impl FcmSender {
             config,
             client,
             token: Arc::new(Mutex::new(None)),
+            refresh: Mutex::new(()),
         })
     }
 
+    async fn cached_token(&self, now: i64) -> Option<String> {
+        let cached = self.token.lock().await;
+        cached
+            .as_ref()
+            .and_then(|(token, expires)| (now < *expires).then(|| token.clone()))
+    }
+
     async fn access_token(&self, force_refresh: bool) -> Result<String, PushError> {
-        let mut cached = self.token.lock().await;
         let now = now_ms() / 1_000;
         if !force_refresh {
-            if let Some((token, expires)) = cached.as_ref() {
-                if now < *expires {
-                    return Ok(token.clone());
-                }
+            if let Some(token) = self.cached_token(now).await {
+                return Ok(token);
+            }
+        }
+
+        // Only one task may perform the network refresh, but the cache lock is
+        // released while awaiting so other senders are never blocked on OAuth.
+        let _refreshing = self.refresh.lock().await;
+
+        // Double-check: another task may have refreshed while we waited.
+        let now = now_ms() / 1_000;
+        if !force_refresh {
+            if let Some(token) = self.cached_token(now).await {
+                return Ok(token);
             }
         }
 
@@ -161,7 +180,8 @@ impl FcmSender {
         let token = parsed
             .access_token
             .ok_or_else(|| PushError::Permanent("FCM OAuth returned no token".to_string()))?;
-        *cached = Some((token.clone(), now + parsed.expires_in.unwrap_or(3_600).min(TOKEN_TTL_SECS)));
+        let expires = now + parsed.expires_in.unwrap_or(3_600).min(TOKEN_TTL_SECS);
+        *self.token.lock().await = Some((token.clone(), expires));
         Ok(token)
     }
 

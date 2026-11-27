@@ -21,6 +21,8 @@ pub struct AppState {
     pub http: reqwest::Client,
     pub pay_cache: Mutex<HashMap<String, (i64, Vec<String>)>>,
     pub test_alerts: Mutex<HashMap<String, i64>>,
+    /// Serializes monitor starts so two requests cannot spawn duplicate tasks.
+    monitor_start: Mutex<()>,
     pub push_configured: bool,
     pub started_at: i64,
 }
@@ -38,6 +40,7 @@ impl AppState {
             http: crossrate_core::http::client(),
             pay_cache: Mutex::new(HashMap::new()),
             test_alerts: Mutex::new(HashMap::new()),
+            monitor_start: Mutex::new(()),
             push_configured,
             started_at: now_ms(),
         })
@@ -47,21 +50,41 @@ impl AppState {
         env!("CARGO_PKG_VERSION")
     }
 
-    pub async fn start_monitor(&self, device_id: &str) {
+    /// Start the device monitor if it is not already running. Concurrent calls
+    /// are serialized, so a device never ends up with two polling tasks.
+    pub async fn ensure_monitor(&self, device_id: &str) -> bool {
+        let _guard = self.monitor_start.lock().await;
+        if self.monitors.is_alive(device_id).await {
+            return false;
+        }
+        self.monitors.remove_dead(device_id).await;
         let deps = MonitorDeps {
             db: self.db.clone(),
             market: self.market.clone(),
             gate: self.gate.clone(),
             push_wake: self.push_wake.clone(),
+            registry: self.monitors.clone(),
         };
         let handle = monitor::spawn(deps, device_id.to_string());
-        self.monitors
-            .insert(device_id.to_string(), handle)
-            .await;
+        self.monitors.insert(device_id.to_string(), handle).await;
+        true
     }
 
-    /// Start one task per active device. State is loaded from SQLite, so a
-    /// restart resumes instead of re-arming alerts.
+    pub async fn start_monitor(&self, device_id: &str) {
+        self.ensure_monitor(device_id).await;
+    }
+
+    /// Wake a live monitor, or start one when the device has none. Used by
+    /// settings and refresh paths so devices created after boot get monitored.
+    pub async fn wake_or_start_monitor(&self, device_id: &str) {
+        if self.monitors.notify(device_id).await {
+            return;
+        }
+        self.ensure_monitor(device_id).await;
+    }
+
+    /// Start one task per active device. Idempotent: monitors already running
+    /// are left untouched, so this is safe to call on every boot or rescan.
     pub async fn start_all_monitors(&self) -> anyhow::Result<usize> {
         let summaries = self.db.list_devices().await?;
         let mut started = 0;
@@ -69,8 +92,9 @@ impl AppState {
             if device.revoked_at.is_some() {
                 continue;
             }
-            self.start_monitor(&device.id).await;
-            started += 1;
+            if self.ensure_monitor(&device.id).await {
+                started += 1;
+            }
         }
         Ok(started)
     }

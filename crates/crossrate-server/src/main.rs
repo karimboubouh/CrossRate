@@ -1,6 +1,10 @@
 //! Command line entry point: run the service or manage device credentials.
 
 use clap::{Parser, Subcommand};
+use crossrate_core::engine::{fetch_market, finish_poll, summarize, AlertState};
+use crossrate_core::fx::FxState;
+use crossrate_core::model::Settings;
+use crossrate_core::util::now_ms;
 use crossrate_server::db::Db;
 use crossrate_server::monitor::LiveMarket;
 use crossrate_server::providers;
@@ -32,6 +36,13 @@ enum Command {
         /// Listen address (env CROSSRATE_BIND).
         #[arg(long, env = "CROSSRATE_BIND", default_value = "127.0.0.1:8080")]
         bind: String,
+    },
+    /// Probe live Binance P2P and FX. Usage: crossrate-server check [FIAT_A FIAT_B]
+    Check {
+        /// Fiat A to buy (defaults to AED).
+        fiat_a: Option<String>,
+        /// Fiat B to sell (defaults to MAD).
+        fiat_b: Option<String>,
     },
     /// Manage device credentials (local administrative CLI only).
     Device {
@@ -68,8 +79,55 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         bind: "127.0.0.1:8080".to_string(),
     }) {
         Command::Serve { bind } => serve(&cli.db, &bind).await,
+        Command::Check { fiat_a, fiat_b } => {
+            check(fiat_a.as_deref(), fiat_b.as_deref()).await
+        }
         Command::Device { action } => administer(&cli.db, action).await,
     }
+}
+
+/// Headless deployment probe: run one real poll through the shared engine and
+/// print its summary. Never starts the service, database or monitors.
+async fn check(fiat_a: Option<&str>, fiat_b: Option<&str>) -> anyhow::Result<()> {
+    let mut candidate = Settings::default();
+    if let Some(fiat_a) = fiat_a {
+        candidate.fiat_a = fiat_a.to_string();
+    }
+    if let Some(fiat_b) = fiat_b {
+        candidate.fiat_b = fiat_b.to_string();
+    }
+    let settings = candidate.validate().map_err(|error| {
+        anyhow::anyhow!("{error}\nusage: crossrate-server check [FIAT_A FIAT_B]")
+    })?;
+
+    let client = crossrate_core::http::client();
+    let now = now_ms();
+    let data = fetch_market(&client, &settings, &FxState::default()).await;
+    let failed = data.failed();
+    let mut alert = AlertState::default();
+    let next_poll_ms = now + settings.refresh_secs as i64 * 1_000;
+    let result = finish_poll(
+        &settings,
+        1,
+        data,
+        now,
+        next_poll_ms,
+        None,
+        &mut alert,
+    );
+    println!("{}", summarize(&result.snapshot));
+
+    if failed || result.snapshot.error.is_some() {
+        anyhow::bail!("live market probe failed");
+    }
+    if result.snapshot.j.is_none() || !result.snapshot.feasible.ok {
+        anyhow::bail!(
+            "no tradable {}→{} pair",
+            result.snapshot.fiat_a,
+            result.snapshot.fiat_b
+        );
+    }
+    Ok(())
 }
 
 async fn administer(db_path: &str, action: DeviceAction) -> anyhow::Result<()> {
@@ -189,7 +247,31 @@ async fn serve(db_path: &str, bind: &str) -> anyhow::Result<()> {
 }
 
 async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    // Docker stops containers with SIGTERM; handle it alongside Ctrl-C so the
+    // graceful path runs and monitors/dispatcher are shut down cleanly.
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(error) => {
+                tracing::error!(error = %error, "could not listen for SIGTERM");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
     tracing::info!("shutdown requested");
 }
 

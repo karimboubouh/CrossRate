@@ -392,8 +392,7 @@ export default function App() {
     }
   }, [showToast]);
 
-  const handleEnablePush = useCallback(async () => {
-    try {
+  const handleEnablePush = useCallback(async () => {    try {
       await api.registerPush();
       if (isMobile) {
         setPushState(await api.getPushStatus().catch(() => null));
@@ -403,6 +402,16 @@ export default function App() {
       showToast(err instanceof Error ? err.message : "Could not enable notifications", "err");
     }
   }, [isMobile, showToast]);
+
+  const handleEnableNtfy = useCallback(async () => {
+    try {
+      const next = await api.enrollNtfy(pushState?.ntfyEnabled === true);
+      setPushState(next);
+      showToast(next.ntfyEnabled ? "ntfy topic updated — resubscribe in ntfy" : "ntfy fallback enabled");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not enable ntfy", "err");
+    }
+  }, [showToast, pushState?.ntfyEnabled]);
 
   // Before any settings exist, mobile either has no server configured or its
   // first authenticated fetch failed (server unreachable).
@@ -472,6 +481,7 @@ export default function App() {
           connection={connection}
           pushState={pushState}
           onEnablePush={() => void handleEnablePush()}
+          onEnableNtfy={() => void handleEnableNtfy()}
           initialTab={previewParams?.get("tab") ?? undefined}
           onEdit={() => setError(null)}
           onSave={(next) => void handleSave(next)}

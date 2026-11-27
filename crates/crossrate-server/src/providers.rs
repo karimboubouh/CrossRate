@@ -2,6 +2,7 @@
 
 use crate::apns::{ApnsConfig, ApnsSender};
 use crate::fcm::{FcmConfig, FcmSender};
+use crate::ntfy::{NtfyConfig, NtfySender};
 use crate::push::{PushError, PushSender};
 use crate::types::{PendingPush, PushToken};
 use jsonwebtoken::EncodingKey;
@@ -13,33 +14,69 @@ use std::sync::Arc;
 pub struct CompositeSender {
     apns: Option<ApnsSender>,
     fcm: Option<FcmSender>,
+    ntfy: Option<NtfySender>,
 }
 
 impl CompositeSender {
     pub fn from_env() -> anyhow::Result<Option<Self>> {
-        let apns = match apns_from_env()? {
-            Some(config) => Some(ApnsSender::new(config)?),
-            None => None,
+        let apns = match apns_from_env() {
+            Ok(Some(config)) => match ApnsSender::new(config) {
+                Ok(sender) => Some(sender),
+                Err(error) => {
+                    tracing::error!(error = %error, "APNs sender disabled");
+                    None
+                }
+            },
+            Ok(None) => None,
+            Err(error) => {
+                tracing::error!(error = %error, "APNs configuration invalid; continuing without APNs");
+                None
+            }
         };
-        let fcm = match fcm_from_env()? {
-            Some(config) => Some(FcmSender::new(config)?),
-            None => None,
+        let fcm = match fcm_from_env() {
+            Ok(Some(config)) => match FcmSender::new(config) {
+                Ok(sender) => Some(sender),
+                Err(error) => {
+                    tracing::error!(error = %error, "FCM sender disabled");
+                    None
+                }
+            },
+            Ok(None) => None,
+            Err(error) => {
+                tracing::error!(error = %error, "FCM configuration invalid; continuing without FCM");
+                None
+            }
         };
-        if apns.is_none() && fcm.is_none() {
+        let ntfy = match std::env::var("CROSSRATE_NTFY_URL") {
+            Ok(base_url) if !base_url.trim().is_empty() => Some(NtfySender::new(NtfyConfig {
+                base_url: base_url.trim().trim_end_matches('/').to_string(),
+                access_token: std::env::var("CROSSRATE_NTFY_TOKEN")
+                    .ok()
+                    .filter(|value| !value.trim().is_empty()),
+            })?),
+            _ => None,
+        };
+        if apns.is_none() && fcm.is_none() && ntfy.is_none() {
             return Ok(None);
         }
-        Ok(Some(Self { apns, fcm }))
+        Ok(Some(Self { apns, fcm, ntfy }))
     }
 
     pub fn is_configured(&self) -> bool {
-        self.apns.is_some() || self.fcm.is_some()
+        self.apns.is_some() || self.fcm.is_some() || self.ntfy.is_some()
     }
 }
 
 fn apns_from_env() -> anyhow::Result<Option<ApnsConfig>> {
-    let path = std::env::var("CROSSRATE_APNS_KEY_PATH").ok();
-    let key_id = std::env::var("CROSSRATE_APNS_KEY_ID").ok();
-    let team_id = std::env::var("CROSSRATE_APNS_TEAM_ID").ok();
+    let path = std::env::var("CROSSRATE_APNS_KEY_PATH")
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    let key_id = std::env::var("CROSSRATE_APNS_KEY_ID")
+        .ok()
+        .filter(|value| !value.trim().is_empty());
+    let team_id = std::env::var("CROSSRATE_APNS_TEAM_ID")
+        .ok()
+        .filter(|value| !value.trim().is_empty());
     if path.is_none() && key_id.is_none() && team_id.is_none() {
         return Ok(None);
     }
@@ -84,7 +121,12 @@ impl PushSender for CompositeSender {
                     "FCM is not configured on this server".to_string(),
                 )),
             },
-            other => Err(PushError::Permanent(format!(
+            "ntfy" => match &self.ntfy {
+                Some(ntfy) => ntfy.send(token, event).await,
+                None => Err(PushError::Permanent(
+                    "ntfy is not configured on this server".to_string(),
+                )),
+            },            other => Err(PushError::Permanent(format!(
                 "unknown push platform: {other}"
             ))),
         }

@@ -176,6 +176,8 @@ async fn get_settings(
     headers: HeaderMap,
 ) -> Result<Json<SettingsResponse>, ApiError> {
     let device = authenticate(&state, &headers).await?;
+    // A device created after boot may not have a monitor yet.
+    state.ensure_monitor(&device.id).await;
     let (revision, settings) = state
         .db
         .load_settings(&device.id)
@@ -221,7 +223,7 @@ async fn put_settings(
         .map_err(internal)?
     {
         SaveSettingsResult::Updated(revision) => {
-            state.monitors.notify(&device.id).await;
+            state.wake_or_start_monitor(&device.id).await;
             Ok(Json(SettingsResponse { revision, settings }))
         }
         SaveSettingsResult::Conflict(current) => Err(ApiError::conflict(
@@ -246,6 +248,8 @@ async fn get_snapshot(
     headers: HeaderMap,
 ) -> Result<Json<SnapshotResponse>, ApiError> {
     let device = authenticate(&state, &headers).await?;
+    // Snapshot reads also ensure a monitor exists for devices created after boot.
+    state.ensure_monitor(&device.id).await;
     let snapshot = state.db.load_snapshot(&device.id).await.map_err(internal)?;
     let health = state
         .monitors
@@ -264,9 +268,7 @@ async fn refresh(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let device = authenticate(&state, &headers).await?;
-    if !state.monitors.notify(&device.id).await {
-        state.start_monitor(&device.id).await;
-    }
+    state.wake_or_start_monitor(&device.id).await;
     Ok(Json(json!({ "queued": true })))
 }
 
@@ -318,26 +320,37 @@ async fn put_push_token(
 ) -> Result<StatusCode, ApiError> {
     let device = authenticate(&state, &headers).await?;
     let platform = body.platform.to_ascii_lowercase();
-    if !matches!(platform.as_str(), "ios" | "android") {
-        return Err(ApiError::bad_request("platform must be ios or android"));
+    if !matches!(platform.as_str(), "ios" | "android" | "ntfy") {
+        return Err(ApiError::bad_request(
+            "platform must be ios, android or ntfy",
+        ));
     }
     let token = body.token.trim();
     if token.is_empty() || token.len() > 4_096 {
         return Err(ApiError::bad_request("invalid push token"));
     }
-    let environment = match (platform.as_str(), body.apns_environment.as_deref()) {
-        ("ios", Some("sandbox" | "production")) => body.apns_environment.clone(),
-        ("ios", Some(_)) => {
+    let environment = if platform == "ntfy" {
+        if !crate::ntfy::valid_topic(token) {
             return Err(ApiError::bad_request(
-                "apnsEnvironment must be sandbox or production",
-            ))
+                "ntfy topics use 1–64 letters, digits, '_' or '-'",
+            ));
         }
-        ("ios", None) => {
-            return Err(ApiError::bad_request(
-                "apnsEnvironment is required for iOS",
-            ))
+        None
+    } else {
+        match (platform.as_str(), body.apns_environment.as_deref()) {
+            ("ios", Some("sandbox" | "production")) => body.apns_environment.clone(),
+            ("ios", Some(_)) => {
+                return Err(ApiError::bad_request(
+                    "apnsEnvironment must be sandbox or production",
+                ))
+            }
+            ("ios", None) => {
+                return Err(ApiError::bad_request(
+                    "apnsEnvironment is required for iOS",
+                ))
+            }
+            (_, environment) => environment.map(str::to_string),
         }
-        (_, environment) => environment.map(str::to_string),
     };
 
     state

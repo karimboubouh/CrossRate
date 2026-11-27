@@ -1,11 +1,12 @@
 # CrossRate deployment and release runbook
 
-This document records the exact operational steps for the service, signing,
-rotation, backup and rollback. Credentials never belong in Git.
+Credentials never belong in Git. The default deployment needs **no Apple or
+Firebase account**: the service monitors markets and delivers alerts through the
+free ntfy app. Native APNs/FCM are optional additions.
 
 ## Verified toolchain
 
-| Tool | Version on the build Mac |
+| Tool | Version |
 |---|---|
 | Rust / Cargo | 1.97.1 |
 | Node / pnpm | 25.9.0 / 11.12.0 |
@@ -13,196 +14,207 @@ rotation, backup and rollback. Credentials never belong in Git.
 | Tauri crate | 2.12.7 |
 | Xcode | 27.2 (27B52) |
 | CocoaPods | 1.16.2 |
-| XcodeGen | installed by `tauri ios init` |
 | JDK | Temurin 21.0.11 |
-| Android SDK / build tools | compileSdk 37, minSdk 29 |
-| Android NDK | 27.1.12297006 |
+| Android SDK / NDK | compileSdk 37, minSdk 29, NDK 27.1.12297006 |
 | Docker | 29.8.2 |
 | SQLite driver | sqlx 0.8.6 |
 
-## 1. Build and test locally
+## 1. Build and test
 
 ```bash
 pnpm install
 pnpm build
-CARGO_HOME="$PWD/.cargo-home" cargo test --workspace
-cargo run -p crossrate-server -- check AED MAD   # live provider probe
+cargo test --workspace
+cargo run -p crossrate-server -- check AED MAD   # live Binance/FX probe
 ```
 
-On Linux, the equivalent core/service checks run in the Docker build:
+Build the service image locally (or let Dokploy build it):
 
 ```bash
-docker build -t crossrate-server:local .
+docker build -t crossrate-server:0.1.2 .
+docker run --rm -p 18080:8080 -v crossrate-data:/data crossrate-server:0.1.2
+curl -s http://127.0.0.1:18080/healthz
 ```
 
-## 2. Deploy the monitor on Dokploy
+## 2. Deploy on Dokploy
 
-1. Push this repository to the Git provider connected to Dokploy.
-2. Create a **Docker Compose** application using `docker-compose.dokploy.yml`.
-3. Set the image tag (`CROSSRATE_IMAGE`) for the release you intend to run.
-4. Add the domain in Dokploy and point it at container port **8080**. Dokploy
-   terminates HTTPS; the container only listens on the internal network.
-5. Keep **one replica**. The compose file sets `order: stop-first`; do not enable
-   rolling updates or a second scheduler, because one process owns SQLite and
-   the monitor tasks.
-6. Mount the named volume `crossrate-data` at `/data`. The database path is
-   `/data/crossrate.db` (WAL enabled).
-7. Provide secrets as protected files:
-   - `/run/secrets/apns_key.p8`
-   - `/run/secrets/fcm_service_account.json`
-   - `CROSSRATE_APNS_KEY_ID`, `CROSSRATE_APNS_TEAM_ID`, optional topic.
-   Empty files disable the corresponding provider; `/healthz` reports
-   `pushConfigured: false` and monitors continue to run.
-8. `CROSSRATE_LOG_FORMAT=json` gives structured logs. Health:
-   `GET https://<domain>/healthz` returns status, database, device/monitor counts
-   and uptime but no private data.
+1. Create a **Docker Compose** application from `docker-compose.dokploy.yml`.
+2. Set `CROSSRATE_IMAGE` to a built/pushed image tag, or let Dokploy build the
+   compose `build:` context.
+3. Add the HTTPS domain and point it at container port **8080**.
+4. Keep **one replica**. Compose's `deploy.update_config` is Swarm-only, so set
+   Dokploy's update strategy to stop-before-start; never run two schedulers over
+   the same SQLite volume.
+5. Mount `crossrate-data` at `/data` (database `/data/crossrate.db`, WAL).
+6. Default delivery is ntfy:
+   - `CROSSRATE_NTFY_URL=https://ntfy.sh` (or self-hosted)
+   - optional `CROSSRATE_NTFY_TOKEN` for a protected server/topic.
+   `ntfy.sh` sees alert title/body; use self-hosted ntfy for privacy.
+7. `CROSSRATE_LOG_FORMAT=json` gives structured logs. Health:
+   `GET https://<domain>/healthz` (no private data).
 
-First deployment check (required): from the VPS container, confirm real Binance
-P2P and FX retrieval:
+First deployment check from the VPS (confirms real Binance P2P + FX):
 
 ```bash
-docker compose exec crossrate crossrate-server check AED MAD
+docker compose exec crossrate \
+  crossrate-server --db /data/crossrate.db check AED MAD
 ```
 
-A 451/regional block must be reported; do not add proxy/bypass infrastructure.
+A 451/regional block must be reported; do not add bypass infrastructure.
+
+### Optional native APNs/FCM
+
+Only needed if a paid Apple Developer account / Firebase project exists.
+
+- APNs: mount the `.p8` at a path inside the container, then set
+  `CROSSRATE_APNS_KEY_PATH` to that **same path**, plus
+  `CROSSRATE_APNS_KEY_ID`, `CROSSRATE_APNS_TEAM_ID`, and topic.
+- FCM: mount the service-account JSON and set
+  `CROSSRATE_FCM_SERVICE_ACCOUNT_PATH` to its **same path**.
+- Partial/invalid configuration is ignored; other providers keep working.
+- Android also needs `google-services.json` at
+  `src-tauri/gen/android/app/google-services.json` at build time.
+- iOS needs a push-capable provisioning profile with `aps-environment`; a free
+  personal profile does **not** include Push Notifications.
 
 ## 3. Device lifecycle
 
-All commands run **inside the deployment host** (or locally for a test DB):
+Run commands inside the running container (or locally against a test DB):
 
 ```bash
-crossrate-server --db /data/crossrate.db device create --label "Karim iPhone"
-crossrate-server --db /data/crossrate.db device list
-crossrate-server --db /data/crossrate.db device rotate dev_xxx
-crossrate-server --db /data/crossrate.db device revoke dev_xxx
+docker compose exec crossrate crossrate-server --db /data/crossrate.db device create --label "Karim iPhone"
+docker compose exec crossrate crossrate-server --db /data/crossrate.db device list
+docker compose exec crossrate crossrate-server --db /data/crossrate.db device rotate dev_xxx
+docker compose exec crossrate crossrate-server --db /data/crossrate.db device revoke dev_xxx
 ```
 
-- The plaintext `cr_…` token is printed **once**; only its SHA-256 hash is stored.
-- Rotating invalidates the previous token immediately. Revoking stops the monitor
-  and fails queued push events.
-- Each device has independent pair, threshold, filters, revision, snapshot and
-  crossing state. There is no public signup or remote admin route.
+The plaintext `cr_…` token is printed once; only its SHA-256 hash is stored.
+Rotating invalidates the old token. Revoking stops monitoring and fails queued
+events. After creating a device, restart the service or `POST /v1/refresh` from
+the app so its monitor starts.
 
-## 4. Push provider setup
+## 4. Install the apps
 
-### APNs
-
-1. Create an APNs **.p8** key in Apple Developer, note Key ID and Team ID.
-2. Put the key on the server as a protected file; set
-   `CROSSRATE_APNS_KEY_ID`, `CROSSRATE_APNS_TEAM_ID`, and
-   `CROSSRATE_APNS_TOPIC=com.crossrate.mobile`.
-3. In `src-tauri/gen/apple/crossrate_iOS/crossrate_iOS.entitlements`, the signed
-   build must carry `aps-environment` (`development` for development /
-   release-testing profiles, `production` for distribution). Xcode provisioning
-   can override this value; verify the exported entitlements before shipping.
-4. The app reports the entitlement/profile environment to `PUT /v1/push-token`.
-
-### FCM
-
-1. Create a Firebase project and Android app `com.crossrate.mobile`.
-2. Place `google-services.json` at
-   `src-tauri/gen/android/app/google-services.json` **only on the build machine**
-   (gitignored). The Gradle build applies the Google Services plugin only when
-   this file exists.
-3. Create a service account with Firebase Cloud Messaging permissions and put
-   its JSON on the server; set `CROSSRATE_FCM_SERVICE_ACCOUNT_PATH`.
-4. Rebuild and reinstall Android after adding `google-services.json`.
-
-Without these files the apps still build and the service still monitors; push
-registration reports a configuration error instead of crashing.
-
-## 5. Mobile builds
+### Android
 
 ```bash
-# Development
-pnpm ios:dev
-pnpm android:dev
-
-# Android release APK (signed with the persistent release key)
-pnpm android:build
-
-# iOS device archive / IPA export (requires Apple membership + provisioning)
-pnpm ios:build
+adb install -r artifacts/mobile/CrossRate-0.1.2-android-arm64.apk
 ```
 
-Android signing:
+Release signing material lives outside Git:
+`~/.crossrate/release/crossrate-release.jks` and `credentials.properties`
+(mode 600), referenced by the gitignored
+`src-tauri/gen/android/keystore.properties`. Losing this keystore means a new
+signing identity; existing installs must be uninstalled before installing a
+build signed with a different key.
 
-- Keystore: `~/.crossrate/release/crossrate-release.jks` (outside Git)
-- Passwords: `~/.crossrate/release/credentials.properties` (mode 600)
-- `src-tauri/gen/android/keystore.properties` (gitignored) points Gradle at them.
-- Loss of this keystore means a new signing identity; existing installs cannot be
-  updated in place. Back it up in a password manager.
-
-iOS signing:
-
-- Set `bundle.iOS.developmentTeam` or `APPLE_DEVELOPMENT_TEAM`.
-- Install the Apple Development certificate and a provisioning profile that
-  includes the registered devices and Push Notifications capability.
-- Export with `--export-method release-testing`.
-- Verify `codesign -d --entitlements` and the embedded profile before delivery.
-
-## 6. Artifacts and integrity
-
-Release artifacts are assembled under `artifacts/mobile/`:
-
-```text
-CrossRate-<version>-android-arm64.apk
-CrossRate-<version>-ios.ipa          (only when signed)
-SHA256SUMS
-BUILD-REPORT.md
-```
-
-Verify Android:
+Rebuild with:
 
 ```bash
-apksigner verify --print-certs artifacts/mobile/CrossRate-0.1.2-android-arm64.apk
-sha256sum -c artifacts/mobile/SHA256SUMS
+./scripts/build-android-release.sh
 ```
 
-Never label an unsigned archive or debug APK as a release.
+### iOS
+
+A signed IPA requires an Apple signing identity and a provisioning profile with
+the target iPhone UDID; this is device distribution, not App Store submission.
+Set `APPLE_DEVELOPMENT_TEAM` (currently `7869M78A5Z` on this Mac) and run:
+
+```bash
+./scripts/build-ios-release.sh
+```
+
+If the available profile is a personal/free profile, it expires in 7 days and
+does not support Push Notifications. Re-sign and reinstall via Xcode when it
+expires. The signed simulator build is only for development:
+
+```bash
+pnpm tauri ios build --debug --target aarch64-sim
+xcrun simctl install booted src-tauri/gen/apple/build/arm64-sim/CrossRate.app
+```
+
+### First run
+
+Enter the HTTPS server URL and the `cr_…` device token. Credentials are stored
+in iOS Keychain / Android Keystore-backed storage. The dashboard refreshes every
+5 seconds while visible and shows an offline banner with the last snapshot time.
+
+## 5. Free push with ntfy
+
+1. In the app: Settings → Alerts → Server → **Use ntfy**.
+2. The app creates an unguessable `cr-…` topic and registers it with the server.
+3. Install the ntfy app (App Store / Play Store) and subscribe to that topic.
+4. Tap an alert: its click target is `crossrate://dashboard`, which opens
+   CrossRate. Delivery still depends on the ntfy app and OS notification settings.
+
+To rotate a leaked topic: tap **Refresh topic** (generates a new topic and
+re-registers it), then subscribe the ntfy app to the new value. This is not a
+guaranteed exactly-once channel and the ntfy provider can delay or drop messages.
+
+## 6. Optional APNs/FCM verification
+
+```bash
+curl -X POST -H "Authorization: Bearer cr_…" https://<domain>/v1/test-alert
+```
+
+`POST /v1/test-alert` is rate-limited to one per 30 s per device. A provider
+acceptance (HTTP 200 from APNs/FCM) is not proof of device delivery; check
+`/healthz` `pushConfigured`, then observe the locked phone. Notification timing
+and delivery depend on the OS/network; no exactly-once guarantee.
 
 ## 7. Backup and restore
 
+Online backup using SQLite's backup API inside the container:
+
 ```bash
-# Online backup (safe with WAL), run on the host:
-docker compose exec crossrate \
-  sqlite3 /data/crossrate.db ".backup '/data/backup-$(date +%F).db'"
-docker compose cp crossrate:/data/backup-YYYY-MM-DD.db ./crossrate-backup.db
+docker compose exec crossrate sh -c \
+  "sqlite3 /data/crossrate.db \".backup '/data/backup-$(date +%F).db'\""
+docker compose cp crossrate:/data/backup-2026-11-27.db ./crossrate-backup.db
 ```
 
 Restore:
 
-1. Stop the service (single replica; `docker compose stop crossrate`).
-2. Keep a copy of the current `/data/crossrate.db`, `-wal`, `-shm`.
-3. Replace `/data/crossrate.db` with the backup and remove stale `-wal`/`-shm`.
-4. Start the service and check `/healthz` plus one device snapshot.
-5. Monitors resume from persisted crossing state; an already-notified crossing
-   is not re-announced.
+```bash
+docker compose stop crossrate
+docker compose cp ./crossrate-backup.db crossrate:/data/crossrate.db
+docker compose exec crossrate sh -c 'rm -f /data/crossrate.db-wal /data/crossrate.db-shm'
+docker compose start crossrate
+curl -fsS https://<domain>/healthz
+```
 
-## 8. Rollback
+Monitors resume from persisted crossing state; an already-notified crossing is
+not re-announced.
 
-1. Redeploy the previous image tag in Dokploy with the same `/data` volume.
-2. Do not roll back across a schema migration unless the older image is known to
-   tolerate the newer schema; migrations are forward-only.
-3. Verify `/healthz`, then a snapshot for each device.
+## 8. Artifacts and verification
 
-## 9. Credential rotation and recovery
+```bash
+./scripts/verify-artifacts.sh artifacts/mobile/CrossRate-0.1.2-android-arm64.apk
+(cd artifacts/mobile && shasum -a 256 -c SHA256SUMS)
+"$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs \
+  artifacts/mobile/CrossRate-0.1.2-android-arm64.apk
+```
 
-| Credential | Rotation | Recovery |
-|---|---|---|
-| Device token | `device rotate <id>` then reconnect the phone | Lost phone: `device revoke <id>` |
-| APNs .p8 | Create new key, update mounted file, restart | Old key remains valid at Apple until revoked |
-| FCM service account | Create new key JSON, replace mounted file, restart | Delete old key in Google Cloud |
-| Android release keystore | New keystore means a new signing identity | Restore from the offline backup; otherwise uninstall/reinstall |
-| Server bearer DB | Restore `/data` backup | Devices must be re-created if the DB is lost |
+Artifacts are distributed out-of-band; APK/IPA binaries are gitignored while
+`SHA256SUMS` and `BUILD-REPORT.md` are tracked. Never call an unsigned archive or
+debug APK a release.
 
-## 10. Known blockers in this checkout
+## 9. Rollback and recovery
 
-- No Apple Developer membership/Team ID/provisioning/APNs key was available, so
-  no signed IPA or physical iOS push was produced.
-- No Dokploy access/hostname was available, so the VPS regional provider check
-  is still outstanding.
-- No physical iPhone/Android was available; Android acceptance used an arm64
-  emulator and iOS used an unsigned device archive.
-- No Firebase project/google-services.json or FCM service account was available;
-  the Android push code builds but cannot obtain an FCM token yet.
+1. Redeploy the previous image tag with the same `/data` volume.
+2. Do not roll back across an incompatible schema migration; migrations are
+   forward-only.
+3. Verify `/healthz` and one device snapshot.
+4. Lost phone: `device revoke`. Lost server DB: restore `/data` or recreate
+   devices and reconnect each phone.
+5. Lost Android keystore: create a new key, uninstall/reinstall the app on every
+   phone. Lost iOS profile: re-provision and reinstall before expiry.
+
+## 10. Remaining external prerequisites
+
+- Paid APNs capability/key and a push-capable profile are still required for
+  direct iOS push. The free/ntfy path needs neither.
+- A Firebase project + `google-services.json` + service account are required for
+  direct Android push. ntfy needs neither.
+- A physical iPhone/Android is required to verify locked-screen delivery; neither
+  was available in this workspace.
+- Dokploy access/domain is required to verify the VPS provider check.

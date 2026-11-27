@@ -18,6 +18,7 @@ use tauri_plugin_crossrate_mobile::{
 use tokio::sync::{Mutex, RwLock};
 
 const CREDENTIAL_KEY: &str = "server_credentials";
+const NTFY_KEY: &str = "ntfy_topic";
 /// Refuse to call an arbitrary monitor URL over plain HTTP except on a loopback
 /// or emulator host used during development.
 fn validate_base_url(raw: &str) -> Result<String, String> {
@@ -86,6 +87,39 @@ struct ErrorEnvelope {
     error: Option<ApiMessage>,
 }
 
+#[derive(Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct MobileCache {
+    revision: Option<u64>,
+    settings: Option<RemoteSettings>,
+    snapshot: Option<Snapshot>,
+}
+
+fn cache_path(app: &AppHandle) -> std::path::PathBuf {
+    settings_store::dir(app).join("mobile-cache.json")
+}
+
+fn read_cache(app: &AppHandle) -> MobileCache {
+    std::fs::read(cache_path(app))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn write_cache(app: &AppHandle, cache: &MobileCache) {
+    let dir = settings_store::dir(app);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = cache_path(app);
+    let tmp = path.with_extension("json.tmp");
+    if let Ok(bytes) = serde_json::to_vec(cache) {
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct ApiMessage {
     message: Option<String>,
@@ -103,6 +137,8 @@ pub struct NotificationOpen {
 pub struct PushState {
     pub permission: String,
     pub registered: bool,
+    pub ntfy_topic: Option<String>,
+    pub ntfy_enabled: bool,
 }
 
 pub struct RemoteState {
@@ -118,6 +154,7 @@ pub struct RemoteState {
     last_error: RwLock<Option<String>>,
     last_push_token: RwLock<Option<String>>,
     push_permission: RwLock<Option<String>>,
+    ntfy_topic: RwLock<Option<String>>,
     opened_event: RwLock<Option<NotificationOpen>>,
     /// Coalesces the five-second client refresh and manual refresh requests.
     sync_lock: Mutex<()>,
@@ -138,6 +175,7 @@ impl RemoteState {
             last_error: RwLock::new(None),
             last_push_token: RwLock::new(None),
             push_permission: RwLock::new(None),
+            ntfy_topic: RwLock::new(None),
             opened_event: RwLock::new(None),
             sync_lock: Mutex::new(()),
         }
@@ -172,6 +210,33 @@ impl RemoteState {
             }
         };
         *self.credentials.write().await = Some(credentials);
+
+        // The free ntfy fallback uses a per-device topic instead of APNs/FCM.
+        if let Ok(value) = app.crossrate_mobile().secure_get(CredentialKeyRequest {
+            key: NTFY_KEY.to_string(),
+        }) {
+            if let Some(topic) = value.value.filter(|topic| !topic.trim().is_empty()) {
+                *self.ntfy_topic.write().await = Some(topic);
+            }
+        }
+
+        // Load the last acknowledged settings/snapshot so a cold launch while
+        // the server is down can still render offline data truthfully.
+        let cache = read_cache(app);
+        if cache.revision.is_some() {
+            *self.revision.write().await = cache.revision;
+        }
+        if cache.settings.is_some() {
+            *self.remote_settings.write().await = cache.settings;
+        }
+        if cache.snapshot.is_some() {
+            *self.snapshot.write().await = cache.snapshot;
+            *self.health.write().await = Some(RemoteHealth {
+                state: "offline".to_string(),
+                stale: true,
+                ..RemoteHealth::default()
+            });
+        }
     }
 
     async fn credentials(&self) -> Result<StoredCredentials, String> {
@@ -185,6 +250,18 @@ impl RemoteState {
     async fn set_error(&self, message: String) {
         eprintln!("[crossrate] remote monitor error: {message}");
         *self.last_error.write().await = Some(message);
+    }
+
+    async fn persist_cache(&self) {
+        let Some(app) = self.app.read().await.clone() else {
+            return;
+        };
+        let cache = MobileCache {
+            revision: *self.revision.read().await,
+            settings: self.remote_settings.read().await.clone(),
+            snapshot: self.snapshot.read().await.clone(),
+        };
+        write_cache(&app, &cache);
     }
 
     fn url(credentials: &StoredCredentials, path: &str) -> String {
@@ -268,7 +345,6 @@ impl RemoteState {
         }
         Ok(self.status().await)
     }
-
     pub async fn disconnect(&self, app: &AppHandle) -> Result<(), String> {
         app.crossrate_mobile()
             .secure_delete(CredentialKeyRequest {
@@ -308,6 +384,7 @@ impl RemoteState {
                 *self.remote_settings.write().await = Some(envelope.settings.clone());
                 self.last_success_ms.store(now_ms(), Ordering::Relaxed);
                 *self.last_error.write().await = None;
+                self.persist_cache().await;
                 let local = self.local.read().await.clone();
                 Ok(envelope.settings.apply_to(&local))
             }
@@ -371,6 +448,7 @@ impl RemoteState {
         *self.remote_settings.write().await = Some(envelope.settings.clone());
         self.last_success_ms.store(now_ms(), Ordering::Relaxed);
         *self.last_error.write().await = None;
+        self.persist_cache().await;
         Ok(envelope.settings.apply_to(&settings))
     }
 
@@ -395,6 +473,7 @@ impl RemoteState {
         *self.health.write().await = Some(envelope.health);
         self.last_success_ms.store(now_ms(), Ordering::Relaxed);
         *self.last_error.write().await = None;
+        self.persist_cache().await;
         Ok(envelope.snapshot)
     }
 
@@ -433,6 +512,7 @@ impl RemoteState {
     }
 
     pub async fn push_state(&self) -> PushState {
+        let ntfy_topic = self.ntfy_topic.read().await.clone();
         PushState {
             permission: self
                 .push_permission
@@ -441,12 +521,72 @@ impl RemoteState {
                 .clone()
                 .unwrap_or_else(|| "unknown".to_string()),
             registered: self.last_push_token.read().await.is_some(),
+            ntfy_enabled: ntfy_topic.is_some(),
+            ntfy_topic,
+        }
+    }
+
+    /// Enable the free, accountless ntfy fallback. The topic is stored in the
+    /// platform secure store and registered as this device's push token.
+    pub async fn enroll_ntfy(&self, app: &AppHandle, rotate: bool) -> Result<PushState, String> {
+        let topic = match self.ntfy_topic.read().await.clone() {
+            Some(topic) if !rotate => topic,
+            _ => {
+                use rand::RngCore;
+                let mut bytes = [0u8; 16];
+                rand::rngs::OsRng.fill_bytes(&mut bytes);
+                let mut topic = String::from("cr-");
+                for byte in bytes {
+                    topic.push_str(&format!("{byte:02x}"));
+                }
+                app.crossrate_mobile()
+                    .secure_set(CredentialSetRequest {
+                        key: NTFY_KEY.to_string(),
+                        value: topic.clone(),
+                    })
+                    .map_err(|error| format!("Could not store the ntfy topic: {error}"))?;
+                *self.ntfy_topic.write().await = Some(topic.clone());
+                *self.last_push_token.write().await = None;
+                topic
+            }
+        };
+        self.register_ntfy(&topic, true).await?;
+        Ok(self.push_state().await)
+    }
+
+    async fn register_ntfy(&self, topic: &str, force: bool) -> Result<(), String> {
+        if !force && self.last_push_token.read().await.as_deref() == Some(topic) {
+            return Ok(());
+        }
+        let credentials = self.credentials().await?;
+        let body = serde_json::json!({ "token": topic, "platform": "ntfy" });
+        let response = self
+            .http
+            .put(Self::url(&credentials, "/v1/push-token"))
+            .header(reqwest::header::AUTHORIZATION, Self::auth(&credentials))
+            .json(&body)
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(|error| format!("Could not register ntfy: {error}"))?;
+        if response.status().is_success() {
+            *self.last_push_token.write().await = Some(topic.to_string());
+            Ok(())
+        } else {
+            Err(api_error(response).await)
         }
     }
 
     /// Register/refresh the native push token with the server. Native tokens
     /// arrive asynchronously, so this is called from each visible refresh.
     async fn sync_push(&self) {
+        if let Some(topic) = self.ntfy_topic.read().await.clone() {
+            if let Err(error) = self.register_ntfy(&topic, false).await {
+                self.set_error(format!("Could not refresh ntfy registration: {error}"))
+                    .await;
+            }
+            return;
+        }
         let Some(app) = self.app.read().await.clone() else {
             return;
         };
@@ -661,6 +801,15 @@ pub async fn register_push(
 ) -> Result<(), String> {
     state.remote.register_push().await;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn enroll_ntfy(
+    app: AppHandle,
+    state: tauri::State<'_, crate::state::AppState>,
+    rotate: Option<bool>,
+) -> Result<PushState, String> {
+    state.remote.enroll_ntfy(&app, rotate.unwrap_or(false)).await
 }
 
 /// Restore credentials once the app state and plugin are ready.

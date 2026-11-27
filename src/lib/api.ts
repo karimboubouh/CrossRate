@@ -83,6 +83,10 @@ export const api = {
     await invoke("register_push");
   },
 
+  async enrollNtfy(rotate = false): Promise<PushState> {
+    return invoke<PushState>("enroll_ntfy", { rotate });
+  },
+
   async takeNotificationOpen(): Promise<NotificationOpen | null> {
     return invoke<NotificationOpen | null>("take_notification_open");
   },

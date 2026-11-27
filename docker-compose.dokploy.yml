@@ -1,8 +1,9 @@
 # Dokploy deployment for CrossRate.
 #
 # Dokploy terminates HTTPS on its domain and forwards to the single service on
-# 8080. Set the image tag in Dokploy, keep one replica, and use stop-first so
-# two schedulers never own the same SQLite file.
+# 8080. Keep one replica and stop-before-start updates so two schedulers never
+# own the same SQLite file. The default free delivery path is ntfy; add APNs/FCM
+# only if those paid/optional credentials are available.
 services:
   crossrate:
     image: ${CROSSRATE_IMAGE:-crossrate-server:0.1.2}
@@ -18,17 +19,18 @@ services:
       CROSSRATE_DB_PATH: /data/crossrate.db
       RUST_LOG: ${RUST_LOG:-info}
       CROSSRATE_LOG_FORMAT: ${CROSSRATE_LOG_FORMAT:-json}
-      # Provider credentials are supplied as protected files by Dokploy.
-      CROSSRATE_APNS_KEY_PATH: /run/secrets/apns_key.p8
+      # Free, accountless delivery. Set to an empty value to disable ntfy.
+      CROSSRATE_NTFY_URL: ${CROSSRATE_NTFY_URL:-https://ntfy.sh}
+      CROSSRATE_NTFY_TOKEN: ${CROSSRATE_NTFY_TOKEN:-}
+      # Optional native push. Leave these unset unless the protected files are
+      # mounted at the exact paths below; partial configuration is ignored.
+      CROSSRATE_APNS_KEY_PATH: ${CROSSRATE_APNS_KEY_PATH:-}
       CROSSRATE_APNS_KEY_ID: ${CROSSRATE_APNS_KEY_ID:-}
       CROSSRATE_APNS_TEAM_ID: ${CROSSRATE_APNS_TEAM_ID:-}
       CROSSRATE_APNS_TOPIC: ${CROSSRATE_APNS_TOPIC:-com.crossrate.mobile}
-      CROSSRATE_FCM_SERVICE_ACCOUNT_PATH: /run/secrets/fcm_service_account.json
+      CROSSRATE_FCM_SERVICE_ACCOUNT_PATH: ${CROSSRATE_FCM_SERVICE_ACCOUNT_PATH:-}
     volumes:
       - crossrate-data:/data
-    secrets:
-      - apns_key
-      - fcm_service_account
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/healthz"]
       interval: 30s
@@ -43,12 +45,3 @@ services:
 
 volumes:
   crossrate-data:
-
-# Create these files through Dokploy's protected mounts or `docker secret`; do
-# not commit them. If push is not yet configured, replace the paths with empty
-# files and the service logs that delivery is disabled.
-secrets:
-  apns_key:
-    file: ${CROSSRATE_APNS_KEY_FILE:-./secrets/apns_key.p8}
-  fcm_service_account:
-    file: ${CROSSRATE_FCM_SERVICE_ACCOUNT_FILE:-./secrets/fcm_service_account.json}

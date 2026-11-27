@@ -1,15 +1,15 @@
 # CrossRate
 
-A native macOS menu bar app that watches Binance P2P and tells you when it is worth moving money from one fiat currency to another through USDT.
+A native macOS menu bar app — with iOS and Android clients backed by a private monitor service — that watches Binance P2P and tells you when it is worth moving money from one fiat currency to another through USDT.
 
 CrossRate polls both sides of the USDT market (buy USDT with **currency A**, sell USDT for **currency B**), computes the implied cross rate, and raises an alert when the rate clears your threshold — but only if a real, executable trade size exists on both legs.
 
-Built with **Tauri v2** (Rust backend) and **React 19 + TypeScript** frontend. No account, no API keys, no cloud service: it talks directly to Binance's public P2P search endpoint and a free FX rate API.
+Built with **Tauri v2** (Rust backend) and **React 19 + TypeScript** frontend. The macOS app is local-only: no account, no API keys, no cloud service; it talks directly to Binance's public P2P search endpoint and a free FX rate API. Mobile clients talk to your own private monitor service.
 
 | | |
 |---|---|
-| **Platform** | macOS 11 or newer (Apple Silicon and Intel) |
-| **Status** | Early development (`0.1.0`), unsigned build, not distributed on the App Store |
+| **Platform** | macOS 11+, iOS 16+, Android 10/API 29+ |
+| **Status** | `0.1.2`; macOS local, mobile service-backed, signed development builds |
 | **Bridge asset** | USDT |
 | **Default pair** | AED → MAD |
 | **Default threshold** | `2.75` MAD per AED |
@@ -268,6 +268,21 @@ Turn it off again with:
 launchctl unsetenv CROSSRATE_LOG
 launchctl unsetenv CROSSRATE_LOG_FILE
 ```
+
+## Mobile and deployment
+
+- The macOS app remains local-only. iOS/Android clients require the private
+  `crossrate-server` on your VPS; see `docs/DEPLOYMENT.md`.
+- Signed Android APK: `artifacts/mobile/CrossRate-<version>-android-arm64.apk`
+  (gitignored; verify with `scripts/verify-artifacts.sh`).
+- iOS development IPA: `artifacts/mobile/CrossRate-<version>-ios-signed-dev.ipa`
+  (gitignored). It is signed with a free Personal Team, expires after 7 days, and
+  cannot include Push Notifications. Rebuild/reinstall before expiry.
+- Free locked-phone delivery uses ntfy from Settings → Alerts → Server. APNs/FCM
+  are optional and require paid/extra credentials.
+- Mobile market settings, credentials and push tokens live on the server.
+- Deploy with `Dockerfile` + `docker-compose.dokploy.yml`; one replica, `/data`
+  volume, health at `/healthz`.
 
 ## Limitations
 

@@ -139,6 +139,8 @@ export interface MonitorHealth {
 export interface PushState {
   permission: "granted" | "denied" | "prompt" | "unknown" | "unsupported" | string;
   registered: boolean;
+  ntfyTopic: string | null;
+  ntfyEnabled: boolean;
 }
 
 export interface NotificationOpen {

@@ -20,6 +20,7 @@ tauri-plugin-crossrate-mobile = { path = "plugins/crossrate-mobile" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "webpki-roots"] }
+rand = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 thiserror = "2"
 

@@ -193,6 +193,7 @@ export function SettingsPanel({
   connection,
   pushState,
   onEnablePush,
+  onEnableNtfy,
   onDisconnect,
 }: {
   settings: Settings;
@@ -210,6 +211,7 @@ export function SettingsPanel({
   connection?: ConnectionStatus | null;
   pushState?: PushState | null;
   onEnablePush?: () => void;
+  onEnableNtfy?: () => void;
   onDisconnect?: () => void;
 }) {
   const startTab: Tab = TABS.some((item) => item.id === initialTab)
@@ -641,9 +643,11 @@ export function SettingsPanel({
                   hint={
                     pushState?.permission === "denied"
                       ? "Denied in system settings"
-                      : pushState?.registered
+                      : pushState?.registered && !pushState?.ntfyEnabled
                         ? "Token registered with the server"
-                        : "Permission or token still pending"
+                        : pushState?.ntfyEnabled
+                          ? "Using the free ntfy fallback"
+                          : "Permission or token still pending"
                   }
                 >
                   <button
@@ -655,6 +659,25 @@ export function SettingsPanel({
                     {pushState?.permission === "granted" ? "Refresh" : "Enable"}
                   </button>
                 </Field>
+                <Field
+                  label="Free fallback (ntfy)"
+                  hint="No Apple/Firebase account. Install ntfy and subscribe once."
+                >
+                  <button
+                    type="button"
+                    className="btn ghost small"
+                    onClick={onEnableNtfy}
+                    disabled={!onEnableNtfy}
+                  >
+                    {pushState?.ntfyEnabled ? "Refresh topic" : "Use ntfy"}
+                  </button>
+                </Field>
+                {pushState?.ntfyEnabled && pushState.ntfyTopic ? (
+                  <div className="field-hint" style={{ paddingTop: 4 }}>
+                    Subscribe to <code>{pushState.ntfyTopic}</code> in the ntfy app.
+                    Tapping an alert opens CrossRate.
+                  </div>
+                ) : null}
                 <Field label="Last data" hint={health?.lastError ?? undefined}>
                   <span className="server-value">
                     {health?.lastSuccessMs

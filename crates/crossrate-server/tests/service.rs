@@ -13,7 +13,7 @@ use crossrate_server::db::{self, Db};
 use crossrate_server::monitor::MarketSource;
 use crossrate_server::push::{Dispatcher, PushError, PushSender};
 use crossrate_server::state::AppState;
-use crossrate_server::types::{PushDraft, PushToken};
+use crossrate_server::types::{PushDraft, PushToken, SaveSettingsResult};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -703,4 +703,320 @@ async fn revoked_device_stops_its_monitor_and_queued_events() {
     );
     let report = dispatcher.tick().await.unwrap();
     assert_eq!(report.sent, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_settings_saves_serialize_to_one_update_and_one_conflict() {
+    let fixture = Fixture::new().await;
+    let (device, _token) = fixture.db.create_device("phone").await.unwrap();
+
+    let first = RemoteSettings {
+        refresh_secs: 20,
+        ..RemoteSettings::default()
+    };
+    let second = RemoteSettings {
+        refresh_secs: 40,
+        ..RemoteSettings::default()
+    };
+    let db_a = fixture.db.clone();
+    let db_b = fixture.db.clone();
+    let id_a = device.id.clone();
+    let id_b = device.id.clone();
+    let (a, b) = tokio::join!(
+        async move { db_a.save_settings(&id_a, 1, &first).await.unwrap() },
+        async move { db_b.save_settings(&id_b, 1, &second).await.unwrap() },
+    );
+
+    let mut results = [a, b];
+    results.sort_by_key(|result| match result {
+        SaveSettingsResult::Updated(revision) => (0, *revision),
+        SaveSettingsResult::Conflict(revision) => (1, *revision),
+        SaveSettingsResult::Revoked => (2, 0),
+    });
+    assert!(matches!(results[0], SaveSettingsResult::Updated(2)));
+    assert!(
+        matches!(results[1], SaveSettingsResult::Conflict(2)),
+        "the losing save must report the new revision, got {:?}",
+        results[1]
+    );
+    assert_eq!(
+        fixture.db.settings_revision(&device.id).await.unwrap(),
+        Some(2)
+    );
+}
+
+#[tokio::test]
+async fn superseded_poll_cannot_resurrect_snapshot_alert_or_push() {
+    let fixture = Fixture::new().await;
+    let (device, _token) = fixture.db.create_device("phone").await.unwrap();
+    fixture
+        .db
+        .save_push_token(&device.id, "push-token", "android", None)
+        .await
+        .unwrap();
+
+    let settings = db::settings_from_remote(RemoteSettings::default());
+    let data = poll_data(&settings, true);
+    let mut alert = AlertState::default();
+    let now = now_ms();
+    let result = finish_poll(&settings, 1, data, now, now + 15_000, None, &mut alert);
+    assert_eq!(
+        fixture
+            .db
+            .record_poll(&device.id, 1, &result.snapshot, &alert, None)
+            .await
+            .unwrap(),
+        db::RecordPollOutcome::Recorded
+    );
+    assert!(fixture.db.load_snapshot(&device.id).await.unwrap().is_some());
+
+    // The user changes pair while a poll (revision 1) is still in flight.
+    let changed = RemoteSettings {
+        fiat_b: "USD".to_string(),
+        ..RemoteSettings::default()
+    };
+    assert_eq!(
+        fixture
+            .db
+            .save_settings(&device.id, 1, &changed)
+            .await
+            .unwrap(),
+        SaveSettingsResult::Updated(2)
+    );
+    assert!(fixture.db.load_snapshot(&device.id).await.unwrap().is_none());
+
+    // That stale result must be discarded atomically: no snapshot, no alert
+    // resurrection and no queued push for the old pair.
+    let draft = PushDraft::market_alert("old pair".into(), "old pair".into(), now);
+    assert_eq!(
+        fixture
+            .db
+            .record_poll(&device.id, 1, &result.snapshot, &alert, Some(&draft))
+            .await
+            .unwrap(),
+        db::RecordPollOutcome::Superseded
+    );
+    assert!(fixture.db.load_snapshot(&device.id).await.unwrap().is_none());
+    let alert_after = fixture.db.load_alert_state(&device.id).await.unwrap();
+    assert!(!alert_after.active);
+    assert!(alert_after.since.is_none());
+    assert_eq!(push_count(&fixture.db, &device.id).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn starting_the_same_monitor_twice_keeps_one_task() {
+    let fixture = Fixture::new().await;
+    let (device, _token) = fixture.db.create_device("phone").await.unwrap();
+    let state = AppState::new(
+        fixture.db.clone(),
+        Arc::new(FakeMarket { crossing: true }),
+        false,
+    );
+
+    let first = state.clone();
+    let second = state.clone();
+    let id_a = device.id.clone();
+    let id_b = device.id.clone();
+    tokio::join!(
+        async move { first.start_monitor(&id_a).await },
+        async move { second.start_monitor(&id_b).await },
+    );
+
+    assert_eq!(state.monitors.active_count().await, 1);
+    // Re-running the startup scan must not spawn a second task.
+    assert_eq!(state.start_all_monitors().await.unwrap(), 0);
+    assert_eq!(state.monitors.active_count().await, 1);
+    state.monitors.stop_all().await;
+}
+
+#[tokio::test]
+async fn stopped_monitor_is_removed_from_the_registry_and_can_restart() {
+    let fixture = Fixture::new().await;
+    let (device, _token) = fixture.db.create_device("phone").await.unwrap();
+    let state = AppState::new(
+        fixture.db.clone(),
+        Arc::new(FakeMarket { crossing: true }),
+        false,
+    );
+    state.start_monitor(&device.id).await;
+    wait_for_snapshot(&fixture.db, &device.id, 0).await;
+    assert_eq!(state.monitors.active_count().await, 1);
+    assert!(state.monitors.health(&device.id).await.is_some());
+
+    state.monitors.stop(&device.id).await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if state.monitors.active_count().await == 0 {
+            break;
+        }
+        if Instant::now() > deadline {
+            panic!("stopped monitor was not removed from the registry");
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(state.monitors.health(&device.id).await.is_none());
+
+    // A dead slot is replaced, not duplicated.
+    state.start_monitor(&device.id).await;
+    assert_eq!(state.monitors.active_count().await, 1);
+    state.monitors.stop_all().await;
+}
+
+#[tokio::test]
+async fn start_all_monitors_is_idempotent_and_picks_up_new_devices() {
+    let fixture = Fixture::new().await;
+    let state = AppState::new(
+        fixture.db.clone(),
+        Arc::new(FakeMarket { crossing: true }),
+        false,
+    );
+    assert_eq!(state.start_all_monitors().await.unwrap(), 0);
+
+    let (device, _token) = fixture.db.create_device("late-phone").await.unwrap();
+    assert_eq!(state.start_all_monitors().await.unwrap(), 1);
+    assert_eq!(state.start_all_monitors().await.unwrap(), 0);
+    assert_eq!(state.monitors.active_count().await, 1);
+    assert!(state.monitors.health(&device.id).await.is_some());
+    state.monitors.stop_all().await;
+}
+
+#[tokio::test]
+async fn settings_snapshot_and_refresh_paths_ensure_new_device_monitors() {
+    let fixture = Fixture::new().await;
+    let state = AppState::new(
+        fixture.db.clone(),
+        Arc::new(FakeMarket { crossing: true }),
+        false,
+    );
+    let (_settings_device, settings_token) = fixture.db.create_device("settings").await.unwrap();
+    let (_snapshot_device, snapshot_token) = fixture.db.create_device("snapshot").await.unwrap();
+    let (_refresh_device, refresh_token) = fixture.db.create_device("refresh").await.unwrap();
+    let app = app(state.clone());
+
+    let (status, _) = call(
+        &app,
+        Method::GET,
+        "/v1/settings",
+        Some(&settings_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(
+        &app,
+        Method::GET,
+        "/v1/snapshot",
+        Some(&snapshot_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(&app, Method::POST, "/v1/refresh", Some(&refresh_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Could be observed between spawn and first poll; the registry entry exists
+    // immediately, so all three devices are active.
+    assert_eq!(state.monitors.active_count().await, 3);
+    state.monitors.stop_all().await;
+}
+
+#[tokio::test]
+async fn pair_change_and_disabled_notifications_fail_queued_push_events() {
+    let fixture = Fixture::new().await;
+    let (device, _token) = fixture.db.create_device("phone").await.unwrap();
+    fixture
+        .db
+        .save_push_token(&device.id, "push-token", "android", None)
+        .await
+        .unwrap();
+
+    let first = PushDraft::market_alert("old pair".into(), "old pair".into(), now_ms());
+    fixture.db.enqueue_push(&device.id, &first).await.unwrap();
+    let changed = RemoteSettings {
+        fiat_b: "USD".to_string(),
+        ..RemoteSettings::default()
+    };
+    assert_eq!(
+        fixture
+            .db
+            .save_settings(&device.id, 1, &changed)
+            .await
+            .unwrap(),
+        SaveSettingsResult::Updated(2)
+    );
+    assert_eq!(
+        fixture
+            .db
+            .push_event_status(&first.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .0,
+        "failed",
+        "a pair change must cancel the old-pair alert"
+    );
+
+    let second = PushDraft::market_alert("disabled".into(), "disabled".into(), now_ms());
+    fixture.db.enqueue_push(&device.id, &second).await.unwrap();
+    let quiet = RemoteSettings {
+        alert_notification: false,
+        ..changed
+    };
+    assert_eq!(
+        fixture
+            .db
+            .save_settings(&device.id, 2, &quiet)
+            .await
+            .unwrap(),
+        SaveSettingsResult::Updated(3)
+    );
+    assert_eq!(
+        fixture
+            .db
+            .push_event_status(&second.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .0,
+        "failed",
+        "turning notifications off must cancel queued alerts"
+    );
+}
+
+#[tokio::test]
+async fn terminal_push_statuses_are_not_rewritten() {
+    let fixture = Fixture::new().await;
+    let (device, _token) = fixture.db.create_device("phone").await.unwrap();
+    fixture
+        .db
+        .save_push_token(&device.id, "push-token", "android", None)
+        .await
+        .unwrap();
+
+    let draft = PushDraft::market_alert("revoked".into(), "revoked".into(), now_ms());
+    fixture.db.enqueue_push(&device.id, &draft).await.unwrap();
+    assert!(fixture.db.revoke_device(&device.id).await.unwrap());
+    assert_eq!(
+        fixture
+            .db
+            .push_event_status(&draft.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .0,
+        "failed"
+    );
+
+    // A late successful delivery must not rewrite a revoked event as sent.
+    fixture.db.mark_push_sent(&draft.id).await.unwrap();
+    assert_eq!(
+        fixture
+            .db
+            .push_event_status(&draft.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .0,
+        "failed"
+    );
 }
