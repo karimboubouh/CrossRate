@@ -470,8 +470,8 @@ export function Dashboard({
           </div>
           <span className="offers-note">
             {tab === "buy"
-              ? `${buyLeg?.passed ?? 0}/${buyLeg?.total ?? 0} ads`
-              : `${sellLeg?.passed ?? 0}/${sellLeg?.total ?? 0} ads`}
+              ? `${buyLeg?.passed ?? 0} of ${buyLeg?.total ?? 0} local ads pass filters`
+              : `${sellLeg?.passed ?? 0} of ${sellLeg?.total ?? 0} local ads pass filters`}
           </span>
         </div>
         <div className="offer-scroll">
@@ -493,8 +493,8 @@ export function Dashboard({
           ) : null}
           <div className="list-hint">
             {isMobile
-              ? `Local Binance book · app refreshes every 5s · server polls every ${snapshot?.refreshSecs ?? settings.refreshSecs}s`
-              : `Local Binance book · refresh every ${snapshot?.refreshSecs ?? settings.refreshSecs}s · tap an offer to open it on Binance`}
+              ? `Local Binance book · ${tab === "buy" ? buyLeg?.passed ?? 0 : sellLeg?.passed ?? 0} of ${tab === "buy" ? buyLeg?.total ?? 0 : sellLeg?.total ?? 0} ads pass your filters · app refreshes every 5s`
+              : `Local Binance book · ${tab === "buy" ? buyLeg?.passed ?? 0 : sellLeg?.passed ?? 0} of ${tab === "buy" ? buyLeg?.total ?? 0 : sellLeg?.total ?? 0} ads pass your filters · tap an offer to open it on Binance`}
           </div>
         </div>
       </div>

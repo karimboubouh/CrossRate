@@ -13,8 +13,8 @@ in the repository log at handoff.
 | `CrossRate-0.1.2-ios-signed-dev.ipa` | **Signed development IPA** | Device-specific install; 7-day profile |
 
 ```text
-5ade0dd80828e6f98c9e6668ac1b44d63c65a2778c99d6f5d507a45a0655552a  CrossRate-0.1.2-android-arm64.apk
-b8d5867634818030609ca0ef4fcc6e246769e59a21b1ed35d24225736f6fa64f  CrossRate-0.1.2-ios-signed-dev.ipa
+e8fe0443aec88bc4e57eeafc2d6a10ba8921685d0ec249d0fb7557ade2d50c81  CrossRate-0.1.2-android-arm64.apk
+86459bf2e1d088caea23b2e9e819684381ebd396bd422699d25e30151b6083f8  CrossRate-0.1.2-ios-signed-dev.ipa
 ```
 
 These binaries are gitignored and distributed out-of-band. `SHA256SUMS` and this
@@ -55,7 +55,12 @@ report are tracked; verify with:
   offline cache, cold-start offline dashboard, recovery, no crashes.
 - `crossrate://dashboard` deep link verified on Android emulator: resolves to
   `com.crossrate.mobile/.MainActivity`. The iOS scheme is present in Info.plist.
-- The physical iPhone was not connected, so no physical install was performed.
+- The physical iPhone was detected but installation failed with Apple's free
+  profile limit: the device already has 3 sideloaded apps (SideStore, YouTube,
+  Spotify), and a Personal Team allows only 3. **The IPA itself is valid.**
+  Remove one of those apps and reinstall:
+  `xcrun devicectl device install app --device 00008130-0001056C1061401C <app>`.
+  No physical launch or notification test yet.
 
 ## Push and notifications
 

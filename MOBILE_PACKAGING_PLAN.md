@@ -445,12 +445,12 @@ Sign the APK with a persistent release key and verify its signature. Export and 
   restore, rollback, signing and recovery commands.
 - **Signed Android release APK**:
   - `artifacts/mobile/CrossRate-0.1.2-android-arm64.apk`
-  - SHA-256 `5ade0dd80828e6f98c9e6668ac1b44d63c65a2778c99d6f5d507a45a0655552a`
+  - SHA-256 `e8fe0443aec88bc4e57eeafc2d6a10ba8921685d0ec249d0fb7557ade2d50c81`
   - certificate `CN=CrossRate, OU=Mobile, O=CrossRate, L=Dubai, C=AE`
   - installed/launched on arm64 emulator.
 - **Signed iOS development IPA** (free Personal Team):
   - `artifacts/mobile/CrossRate-0.1.2-ios-signed-dev.ipa`
-  - SHA-256 `b8d5867634818030609ca0ef4fcc6e246769e59a21b1ed35d24225736f6fa64f`
+  - SHA-256 `86459bf2e1d088caea23b2e9e819684381ebd396bd422699d25e30151b6083f8`
   - signed by `Apple Development: boubouh.karim@gmail.com`, team `7869M78A5Z`
   - profile expires **2026-12-04**, provisioned device `00008130-0001056C1061401C` (“Karim’s iPhone”)
   - **no `aps-environment`**: a Personal Team cannot provision Push Notifications
@@ -472,8 +472,11 @@ Not delivered / blockers:
   needs none.
 - **Dokploy deployment**: no host access or domain. The VPS regional Binance/FX
   check remains outstanding.
-- **Physical-device verification**: Android install was emulator-only; the signed
-  iOS IPA was not installed on Karim’s iPhone because it was not connected.
+- **Physical-device verification**: Android install was emulator-only. The signed
+  iOS IPA is valid, but installation failed because Karim’s iPhone already has
+  the maximum 3 apps from a free Personal Team (SideStore, YouTube, Spotify).
+  Remove one and retry the already-built IPA; no physical notification has been
+  observed.
 - Docker image was built locally (`crossrate-server:dockercheck`) but Docker
   Desktop storage is corrupted (`read-only file system`), so the image could not
   be run/deployed here.
