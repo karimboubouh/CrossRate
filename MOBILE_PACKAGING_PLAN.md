@@ -259,7 +259,7 @@ pnpm tauri ios build --target aarch64 --export-method debugging (final, Personal
   com.crossrate.mobile, arm64, Apple Development signature, 7-day profile
 ```
 
-Blockers: a paid Apple Developer Program membership is required for direct APNs push; the available Personal Team now produces a signed development IPA (7-day profile, no push entitlement). **No physical Android/iPhone was available during implementation**; emulator/simulator verification only; the signed IPA is ready for Karim’s registered iPhone. The iOS simulator runtime was initially missing (27.2 SDK vs 26.5 runtime); it was installed during Milestone 4 and the simulator build runs.
+Blockers: a paid Apple Developer Program membership is required for direct APNs push; the available Personal Team produced a signed development IPA (7-day profile, no push entitlement) and it is installed/verified on Karim’s registered iPhone. **No physical Android was available**; Android verification used an emulator. The iOS simulator runtime was initially missing (27.2 SDK vs 26.5 runtime); it was installed during Milestone 4 and both simulator and device builds run.
 
 ### Milestone 4 — Connect the mobile interface
 
@@ -347,7 +347,8 @@ release builds and replaces only keyboard automation, not the application path.
 iOS limitations/blockers:
 
 - A signed development IPA now exists (free Personal Team, 7-day profile, device-specific). It has no `aps-environment` because the Personal Team cannot provision Push Notifications; direct APNs remains blocked. The free ntfy fallback is the working delivery path.
-- A physical iPhone install/push observation is still required; the phone was not connected during the build.
+- A physical iPhone install/push observation was completed for installation and
+  live dashboard; the settings screen still needs a touch-driven physical check.
 - The iOS 27.2 simulator runtime was installed successfully after freeing disk
   space; the signed simulator build runs and persists credentials.
 - iOS configuration editing was not exercised end-to-end through touch input
@@ -454,7 +455,8 @@ Sign the APK with a persistent release key and verify its signature. Export and 
   - signed by `Apple Development: boubouh.karim@gmail.com`, team `7869M78A5Z`
   - profile expires **2026-12-04**, provisioned device `00008130-0001056C1061401C` (“Karim’s iPhone”)
   - **no `aps-environment`**: a Personal Team cannot provision Push Notifications
-  - not installed on the physical phone (device unavailable/not connected)
+  - installed and verified on the physical iPhone (live dashboard, localized
+    book, credentials persisted across relaunch) via a temporary HTTPS tunnel
 - `artifacts/mobile/SHA256SUMS` lists both artifacts; `BUILD-REPORT.md` records details.
 - `docker compose -f docker-compose.dokploy.yml config` exits 0 with temporary
   secret files (one replica, `/data` volume, port 8080, stop-first update policy).
@@ -472,11 +474,9 @@ Not delivered / blockers:
   needs none.
 - **Dokploy deployment**: no host access or domain. The VPS regional Binance/FX
   check remains outstanding.
-- **Physical-device verification**: Android install was emulator-only. The signed
-  iOS IPA is valid, but installation failed because Karim’s iPhone already has
-  the maximum 3 apps from a free Personal Team (SideStore, YouTube, Spotify).
-  Remove one and retry the already-built IPA; no physical notification has been
-  observed.
+- **Physical-device verification**: the final iOS IPA is installed and running on
+  Karim’s iPhone; Android remains emulator-only. ntfy locked-screen delivery has
+  not been observed yet because the ntfy app is not installed/subscribed.
 - Docker image was built locally (`crossrate-server:dockercheck`) but Docker
   Desktop storage is corrupted (`read-only file system`), so the image could not
   be run/deployed here.
@@ -525,7 +525,7 @@ The implementing agent must:
 
 The task is complete when both signed artifacts install on Karim's devices, each device controls an independent monitor on Dokploy, and background alerts have been observed on both locked phones.
 
-**Handoff assessment (2026-11-27): both signed artifacts exist; device/push verification is external.** The core, service, native projects, remote client, secure storage, ntfy fallback and Android release artifact are implemented. The signed iOS IPA is ready for the registered iPhone. Remaining: install both on the physical phones, observe ntfy locked-screen delivery, connect the iPhone for installation, enroll in the paid Apple program for direct APNs (optional), complete Firebase for direct FCM (optional), and deploy on Dokploy.
+**Handoff assessment (2026-11-28): both signed artifacts exist and the iOS IPA is installed on the physical phone.** The core, service, native projects, remote client, secure storage, localized Binance book and ntfy fallback are implemented. Remaining: install the APK on a physical Android, install/subscribe in ntfy and observe a locked-screen alert, deploy on Dokploy (credentials/domain still needed), and optionally enroll in the paid Apple program for direct APNs.
 
 
 Missing Apple membership, signing material, deployment access, or physical-device access must be recorded as a concrete release blocker; builds and mocked push tests alone do not establish completion.

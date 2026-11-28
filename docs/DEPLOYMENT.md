@@ -125,8 +125,16 @@ Set `APPLE_DEVELOPMENT_TEAM` (currently `7869M78A5Z` on this Mac) and run:
 ```
 
 If the available profile is a personal/free profile, it expires in 7 days and
-does not support Push Notifications. Re-sign and reinstall via Xcode when it
-expires. The signed simulator build is only for development:
+does not support Push Notifications. This iPhone is installed with the final IPA
+and shows live data; the current profile expires 2026-12-04. A Personal Team also
+allows only **3 apps per device** — if the install reports
+“maximum number of installed apps using a free developer profile”, remove one
+sideloaded app and retry:
+
+```bash
+xcrun devicectl device install app --device 00008130-0001056C1061401C \
+  <path>/Payload/CrossRate.app
+```
 
 ```bash
 pnpm tauri ios build --debug --target aarch64-sim
@@ -215,6 +223,7 @@ debug APK a release.
   direct iOS push. The free/ntfy path needs neither.
 - A Firebase project + `google-services.json` + service account are required for
   direct Android push. ntfy needs neither.
-- A physical iPhone/Android is required to verify locked-screen delivery; neither
-  was available in this workspace.
+- A physical iPhone installed the final IPA and showed live data; no locked-screen
+  ntfy notification has been observed yet. A physical Android is still needed for
+  equivalent verification.
 - Dokploy access/domain is required to verify the VPS provider check.

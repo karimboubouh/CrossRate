@@ -276,8 +276,10 @@ launchctl unsetenv CROSSRATE_LOG_FILE
 - Signed Android APK: `artifacts/mobile/CrossRate-<version>-android-arm64.apk`
   (gitignored; verify with `scripts/verify-artifacts.sh`).
 - iOS development IPA: `artifacts/mobile/CrossRate-<version>-ios-signed-dev.ipa`
-  (gitignored). It is signed with a free Personal Team, expires after 7 days, and
-  cannot include Push Notifications. Rebuild/reinstall before expiry.
+  (gitignored). Signed with a free Personal Team, expires **2026-12-04**, installed
+  and verified on the registered iPhone with live data. It cannot include Push
+  Notifications. Rebuild/reinstall before expiry. Free profiles allow only 3 apps
+  per device.
 - Free locked-phone delivery uses ntfy from Settings → Alerts → Server. APNs/FCM
   are optional and require paid/extra credentials.
 - Mobile market settings, credentials and push tokens live on the server.

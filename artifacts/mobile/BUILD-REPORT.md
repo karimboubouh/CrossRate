@@ -55,12 +55,14 @@ report are tracked; verify with:
   offline cache, cold-start offline dashboard, recovery, no crashes.
 - `crossrate://dashboard` deep link verified on Android emulator: resolves to
   `com.crossrate.mobile/.MainActivity`. The iOS scheme is present in Info.plist.
-- The physical iPhone was detected but installation failed with Apple's free
-  profile limit: the device already has 3 sideloaded apps (SideStore, YouTube,
-  Spotify), and a Personal Team allows only 3. **The IPA itself is valid.**
-  Remove one of those apps and reinstall:
-  `xcrun devicectl device install app --device 00008130-0001056C1061401C <app>`.
-  No physical launch or notification test yet.
+- **Physical iPhone install — PASS.** After freeing a free-profile slot, the final
+  release IPA installed on `00008130-0001056C1061401C` and launched against a live
+  HTTPS service. It rendered real AED→MAD data, the localized book
+  (`5 of 16 local ads pass filters`), the `Buy USDT · AED` / `Sell USDT · MAD`
+  labels, and retained Keychain credentials across a cold relaunch. This was
+  verified over a temporary Cloudflare tunnel, not Dokploy.
+- No locked-screen notification has been observed yet; the ntfy app still needs
+  to be installed/subscribed on the phone.
 
 ## Push and notifications
 
