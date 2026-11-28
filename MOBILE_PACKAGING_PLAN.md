@@ -1,6 +1,6 @@
 # CrossRate: iOS IPA and Android APK Implementation Plan
 
-**Status:** Implementation in progress. Milestones 1–2 complete; 3–5 implemented with blocked release/device verification; 6 has artifacts and deployment files but no Dokploy deployment or signed IPA. See the status notes under each milestone.  
+**Status:** Implementation in progress. Milestones 1–5 implemented; Android APK and a signed iOS development IPA exist, with the IPA installed and verified on the physical iPhone. Milestone 6 still needs Dokploy deployment, physical Android and locked-screen ntfy observation. See the status notes under each milestone.  
 **Purpose:** Handoff to a future implementing agent. No application code or dependencies were changed while preparing this document.
 
 ## 1. Verdict and agreed architecture
