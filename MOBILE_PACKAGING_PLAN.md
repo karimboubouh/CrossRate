@@ -376,6 +376,11 @@ Create a local Tauri mobile plugin for native push registration, permission stat
 
 **Acceptance:** A server-generated test alert reaches each locked physical device and opens CrossRate correctly. Follow with a controlled crossing through the real engine and provider path. [APNs registration](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns), [FCM Android setup](https://firebase.google.com/docs/cloud-messaging/android/get-started)
 
+**Provider parity correction (2026-11-28).** The app previously sent `countries: []` to Binance, which returns the **global** P2P book rather than the localized book the phone app shows. Live comparison: MAD sell returned 493–502 global ads at 10.86; the Morocco book returned 82 ads at 10.84. AED buy returned 143 global vs 18 UAE-local ads. The core now derives the P2P country from the fiat (MAD→MA, AED→AE, etc.; EUR/USD remain global because they span countries), and the UI labels were changed to `Buy USDT · AED` / `Sell USDT · MAD` so the Binance Buy/Sell direction is unambiguous. Evidence: localized snapshot `sell total=82`, top offers `10.84 Grizzly`, `10.83 U-P2P-GO`; `buy total=18`.
+
+Remaining legitimate differences vs a phone: the app applies the configured completion/order/online/payment-method/amount filters (shown as `passed/total`), dedupes one ad per advertiser, and displays the best 8; Binance's app may also personalize by account/KYC/payment methods. The tabs now read the localized book, and the hero rate still uses the best *executable* pair, which can differ from the single best advertised price.
+
+
 **Milestone 5 status — free fallback implemented; native APNs/FCM delivery blocked by paid credentials (2026-11-26/27).**
 
 Given the explicit decision not to pay for Apple/Firebase, the lowest-config path is **ntfy**: no account, one unguessable topic per phone, visible high-priority notification, and a `crossrate://dashboard` click target that opens CrossRate.
@@ -440,12 +445,12 @@ Sign the APK with a persistent release key and verify its signature. Export and 
   restore, rollback, signing and recovery commands.
 - **Signed Android release APK**:
   - `artifacts/mobile/CrossRate-0.1.2-android-arm64.apk`
-  - SHA-256 `aaf5693965f0e7dcaedc3873f59a6ce0e0737c5552a365203ab8a052edc793f5`
+  - SHA-256 `5ade0dd80828e6f98c9e6668ac1b44d63c65a2778c99d6f5d507a45a0655552a`
   - certificate `CN=CrossRate, OU=Mobile, O=CrossRate, L=Dubai, C=AE`
   - installed/launched on arm64 emulator.
 - **Signed iOS development IPA** (free Personal Team):
   - `artifacts/mobile/CrossRate-0.1.2-ios-signed-dev.ipa`
-  - SHA-256 `d4b7a7508760fbb9a63fcb683f29c2216e5d331c0d501c856cd1205d7ff60697`
+  - SHA-256 `b8d5867634818030609ca0ef4fcc6e246769e59a21b1ed35d24225736f6fa64f`
   - signed by `Apple Development: boubouh.karim@gmail.com`, team `7869M78A5Z`
   - profile expires **2026-12-04**, provisioned device `00008130-0001056C1061401C` (“Karim’s iPhone”)
   - **no `aps-environment`**: a Personal Team cannot provision Push Notifications

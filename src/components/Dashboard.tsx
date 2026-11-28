@@ -66,7 +66,7 @@ function LegCard({ leg, favorites }: { leg: LegView; favorites: string[] }) {
     <div className="leg">
       <div className="leg-head">
         <span className={`leg-tag ${isBuy ? "buy" : "sell"}`}>
-          {isBuy ? `BUY ${leg.fiat}` : `SELL ${leg.fiat}`}
+          {isBuy ? `BUY USDT · ${leg.fiat}` : `SELL USDT · ${leg.fiat}`}
         </span>
         <span className="leg-count">{leg.passed > 0 ? `${leg.passed} offers` : "none"}</span>
       </div>
@@ -458,14 +458,14 @@ export function Dashboard({
               className={`tab${tab === "buy" ? " active" : ""}`}
               onClick={() => setTab("buy")}
             >
-              Buy {settings.fiatA}
+              Buy USDT · {settings.fiatA}
             </button>
             <button
               type="button"
               className={`tab${tab === "sell" ? " active" : ""}`}
               onClick={() => setTab("sell")}
             >
-              Sell {settings.fiatB}
+              Sell USDT · {settings.fiatB}
             </button>
           </div>
           <span className="offers-note">
@@ -493,8 +493,8 @@ export function Dashboard({
           ) : null}
           <div className="list-hint">
             {isMobile
-              ? `Monitor runs on your server · app refreshes every 5s · server polls every ${snapshot?.refreshSecs ?? settings.refreshSecs}s`
-              : `Prices refresh every ${snapshot?.refreshSecs ?? settings.refreshSecs}s · tap an offer to open it on Binance`}
+              ? `Local Binance book · app refreshes every 5s · server polls every ${snapshot?.refreshSecs ?? settings.refreshSecs}s`
+              : `Local Binance book · refresh every ${snapshot?.refreshSecs ?? settings.refreshSecs}s · tap an offer to open it on Binance`}
           </div>
         </div>
       </div>
