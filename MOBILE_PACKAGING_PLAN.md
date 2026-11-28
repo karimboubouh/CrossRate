@@ -377,9 +377,10 @@ Create a local Tauri mobile plugin for native push registration, permission stat
 
 **Acceptance:** A server-generated test alert reaches each locked physical device and opens CrossRate correctly. Follow with a controlled crossing through the real engine and provider path. [APNs registration](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns), [FCM Android setup](https://firebase.google.com/docs/cloud-messaging/android/get-started)
 
-**Provider parity correction (2026-11-28).** The app previously sent `countries: []` to Binance, which returns the **global** P2P book rather than the localized book the phone app shows. Live comparison: MAD sell returned 493–502 global ads at 10.86; the Morocco book returned 82 ads at 10.84. AED buy returned 143 global vs 18 UAE-local ads. The core now derives the P2P country from the fiat (MAD→MA, AED→AE, etc.; EUR/USD remain global because they span countries), and the UI labels were changed to `Buy USDT · AED` / `Sell USDT · MAD` so the Binance Buy/Sell direction is unambiguous. Evidence: localized snapshot `sell total=82`, top offers `10.84 Grizzly`, `10.83 U-P2P-GO`; `buy total=18`.
+**Provider parity correction (2026-11-28, supersedes the earlier country-filter attempt).** Capturing Binance’s own P2P web request showed it sends `countries: []`, `filterType: "tradable"`, `classifies: ["mass","profession","fiat_trade"]`, `periods: []`, `additionalKycVerifyFilter: 0`, `tradedWith/followed: false`. Our earlier `countries: [fiat-country]` change was wrong: it is an ad-targeting subset, it made 12 fiats return zero ads, and it reduced depth by ~80%. That change was reverted. The app now mirrors Binance’s web/app request fields; live verification returned `buy total=122`, `sell total=504`, sell top `10.86` — matching the web book before the user’s filters are applied. Remaining differences are the configured completion/order/online/payment-method/amount filters (`passed/total`), one-ad-per-merchant dedupe, 8-row display limit, and Binance account/payment personalization.
 
-Remaining legitimate differences vs a phone: the app applies the configured completion/order/online/payment-method/amount filters (shown as `passed/total`), dedupes one ad per advertiser, and displays the best 8; Binance's app may also personalize by account/KYC/payment methods. The tabs now read the localized book, and the hero rate still uses the best *executable* pair, which can differ from the single best advertised price.
+Also fixed: clicking **Use ntfy/Refresh topic** deadlocked because an `RwLock` read guard in the `match` scrutinee lived across a write. The guard is now dropped before the write, so enrollment registers immediately rather than only after a cold restart.
+
 
 
 **Milestone 5 status — free fallback implemented; native APNs/FCM delivery blocked by paid credentials (2026-11-26/27).**
@@ -446,12 +447,12 @@ Sign the APK with a persistent release key and verify its signature. Export and 
   restore, rollback, signing and recovery commands.
 - **Signed Android release APK**:
   - `artifacts/mobile/CrossRate-0.1.2-android-arm64.apk`
-  - SHA-256 `e8fe0443aec88bc4e57eeafc2d6a10ba8921685d0ec249d0fb7557ade2d50c81`
+  - SHA-256 `3010b68894cbe353a24eecad4b6689c9495e5ffe4ba7f169262a16dd7e93fef7`
   - certificate `CN=CrossRate, OU=Mobile, O=CrossRate, L=Dubai, C=AE`
   - installed/launched on arm64 emulator.
 - **Signed iOS development IPA** (free Personal Team):
   - `artifacts/mobile/CrossRate-0.1.2-ios-signed-dev.ipa`
-  - SHA-256 `86459bf2e1d088caea23b2e9e819684381ebd396bd422699d25e30151b6083f8`
+  - SHA-256 `8d025cb5005aebb968d57e5633a662fcbd02e93d7ccf60930cc95a25ec0b2797`
   - signed by `Apple Development: boubouh.karim@gmail.com`, team `7869M78A5Z`
   - profile expires **2026-12-04**, provisioned device `00008130-0001056C1061401C` (“Karim’s iPhone”)
   - **no `aps-environment`**: a Personal Team cannot provision Push Notifications

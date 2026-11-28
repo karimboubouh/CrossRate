@@ -529,7 +529,8 @@ impl RemoteState {
     /// Enable the free, accountless ntfy fallback. The topic is stored in the
     /// platform secure store and registered as this device's push token.
     pub async fn enroll_ntfy(&self, app: &AppHandle, rotate: bool) -> Result<PushState, String> {
-        let topic = match self.ntfy_topic.read().await.clone() {
+        let existing = self.ntfy_topic.read().await.clone();
+        let topic = match existing {
             Some(topic) if !rotate => topic,
             _ => {
                 use rand::RngCore;

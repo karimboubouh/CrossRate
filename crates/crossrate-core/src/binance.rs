@@ -55,97 +55,48 @@ struct SearchBody {
     asset: String,
     countries: Vec<String>,
     pro_merchant_ads: bool,
-    shield_merchant: bool,
+    shield_merchant_ads: bool,
+    filter_type: String,
+    periods: Vec<String>,
+    additional_kyc_verify_filter: u8,
     publisher_type: Option<String>,
     pay_types: Vec<String>,
+    classifies: Vec<String>,
+    traded_with: bool,
+    followed: bool,
 }
 
-/// Country used by the Binance P2P book for a fiat. An empty list returns the
-/// global book, which is not what the phone app shows and mixes merchants from
-/// every region. Leave genuinely multi-country currencies (EUR/USD) empty.
-pub fn fiat_country(fiat: &str) -> Option<&'static str> {
-    Some(match fiat.trim().to_ascii_uppercase().as_str() {
-        "AED" => "AE",
-        "ARS" => "AR",
-        "AUD" => "AU",
-        "AZN" => "AZ",
-        "BDT" => "BD",
-        "BHD" => "BH",
-        "BRL" => "BR",
-        "CAD" => "CA",
-        "CHF" => "CH",
-        "CLP" => "CL",
-        "CNY" => "CN",
-        "COP" => "CO",
-        "CZK" => "CZ",
-        "DKK" => "DK",
-        "DZD" => "DZ",
-        "EGP" => "EG",
-        "GBP" => "GB",
-        "GEL" => "GE",
-        "GHS" => "GH",
-        "HKD" => "HK",
-        "HUF" => "HU",
-        "IDR" => "ID",
-        "INR" => "IN",
-        "JOD" => "JO",
-        "JPY" => "JP",
-        "KES" => "KE",
-        "KGS" => "KG",
-        "KRW" => "KR",
-        "KWD" => "KW",
-        "KZT" => "KZ",
-        "LKR" => "LK",
-        "MAD" => "MA",
-        "MXN" => "MX",
-        "MYR" => "MY",
-        "NGN" => "NG",
-        "NOK" => "NO",
-        "NPR" => "NP",
-        "NZD" => "NZ",
-        "OMR" => "OM",
-        "PEN" => "PE",
-        "PHP" => "PH",
-        "PLN" => "PL",
-        "PKR" => "PK",
-        "QAR" => "QA",
-        "RON" => "RO",
-        "RUB" => "RU",
-        "SAR" => "SA",
-        "SEK" => "SE",
-        "SGD" => "SG",
-        "THB" => "TH",
-        "TND" => "TN",
-        "TRY" => "TR",
-        "TWD" => "TW",
-        "TZS" => "TZ",
-        "UAH" => "UA",
-        "UGX" => "UG",
-        "UYU" => "UY",
-        "UZS" => "UZ",
-        "VES" => "VE",
-        "VND" => "VN",
-        "ZAR" => "ZA",
-        "ZMW" => "ZM",
-        _ => return None,
-    })
-}
-
-pub async fn search(client: &reqwest::Client, q: &Query<'_>) -> Result<RawLeg, String> {
-    let body = SearchBody {
+/// Match the public Binance web/app request. `filterType` and `classifies` are
+/// required to get the same tradable ads as the phone; `countries` must stay
+/// empty because Binance's own web app sends a global request and personalizes
+/// by account/payment methods, not by fiat country.
+fn build_body(q: &Query<'_>) -> SearchBody {
+    SearchBody {
         fiat: q.fiat.trim().to_ascii_uppercase(),
         page: q.page.max(1),
         rows: q.rows.clamp(1, 50),
         trade_type: q.side.trade_type().to_string(),
         asset: ASSET.to_string(),
-        countries: fiat_country(q.fiat)
-            .map(|country| vec![country.to_string()])
-            .unwrap_or_default(),
+        countries: Vec::new(),
         pro_merchant_ads: false,
-        shield_merchant: false,
+        shield_merchant_ads: false,
+        filter_type: "tradable".to_string(),
+        periods: Vec::new(),
+        additional_kyc_verify_filter: 0,
         publisher_type: q.publisher.api_value().map(|v| v.to_string()),
         pay_types: q.pay_types.to_vec(),
-    };
+        classifies: vec![
+            "mass".to_string(),
+            "profession".to_string(),
+            "fiat_trade".to_string(),
+        ],
+        traded_with: false,
+        followed: false,
+    }
+}
+
+pub async fn search(client: &reqwest::Client, q: &Query<'_>) -> Result<RawLeg, String> {
+    let body = build_body(q);
 
     let response = client
         .post(SEARCH_URL)
@@ -571,12 +522,20 @@ mod tests {
     }
 
     #[test]
-    fn maps_fiat_to_the_binance_local_book() {
-        assert_eq!(fiat_country("mad"), Some("MA"));
-        assert_eq!(fiat_country("AED"), Some("AE"));
-        assert_eq!(fiat_country("USD"), None);
-        assert_eq!(fiat_country("EUR"), None);
-        assert_eq!(fiat_country("XYZ"), None);
+    fn request_matches_the_binance_web_app() {
+        let body = build_body(&Query::new("MAD", LegSide::Sell));
+        let value = serde_json::to_value(body).unwrap();
+        assert_eq!(value["countries"], serde_json::json!([]));
+        assert_eq!(value["filterType"], "tradable");
+        assert_eq!(
+            value["classifies"],
+            serde_json::json!(["mass", "profession", "fiat_trade"])
+        );
+        assert_eq!(value["shieldMerchantAds"], false);
+        assert_eq!(value["tradedWith"], false);
+        assert_eq!(value["followed"], false);
+        assert_eq!(value["additionalKycVerifyFilter"], 0);
+        assert_eq!(value["tradeType"], "SELL");
     }
 }
 

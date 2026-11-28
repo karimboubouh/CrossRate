@@ -13,8 +13,8 @@ in the repository log at handoff.
 | `CrossRate-0.1.2-ios-signed-dev.ipa` | **Signed development IPA** | Device-specific install; 7-day profile |
 
 ```text
-e8fe0443aec88bc4e57eeafc2d6a10ba8921685d0ec249d0fb7557ade2d50c81  CrossRate-0.1.2-android-arm64.apk
-86459bf2e1d088caea23b2e9e819684381ebd396bd422699d25e30151b6083f8  CrossRate-0.1.2-ios-signed-dev.ipa
+3010b68894cbe353a24eecad4b6689c9495e5ffe4ba7f169262a16dd7e93fef7  CrossRate-0.1.2-android-arm64.apk
+8d025cb5005aebb968d57e5633a662fcbd02e93d7ccf60930cc95a25ec0b2797  CrossRate-0.1.2-ios-signed-dev.ipa
 ```
 
 These binaries are gitignored and distributed out-of-band. `SHA256SUMS` and this
@@ -57,10 +57,11 @@ report are tracked; verify with:
   `com.crossrate.mobile/.MainActivity`. The iOS scheme is present in Info.plist.
 - **Physical iPhone install — PASS.** After freeing a free-profile slot, the final
   release IPA installed on `00008130-0001056C1061401C` and launched against a live
-  HTTPS service. It rendered real AED→MAD data, the localized book
-  (`5 of 16 local ads pass filters`), the `Buy USDT · AED` / `Sell USDT · MAD`
-  labels, and retained Keychain credentials across a cold relaunch. This was
-  verified over a temporary Cloudflare tunnel, not Dokploy.
+  HTTPS service. It rendered real AED→MAD data matching Binance’s web book,
+  the `Buy USDT · AED` / `Sell USDT · MAD` labels, and retained Keychain
+  credentials across a cold relaunch. The first run used the now-reverted
+  country-filter build; the corrected global-request build is installed but the
+  phone was locked before its final relaunch.
 - No locked-screen notification has been observed yet; the ntfy app still needs
   to be installed/subscribed on the phone.
 
