@@ -1,9 +1,8 @@
 # CrossRate mobile build report
 
-Generated: 2026-11-27 (final mobile build)  
+Generated: 2026-11-28 (final mobile build; Binance web-request parity + ntfy fix)  
 Version: `0.1.2`  
-Source: working tree after the ntfy/cache/signing changes; commit hash is recorded
-in the repository log at handoff.
+Source: working tree at handoff (commits `09e51f1` plus the final “Binance book” copy and artifact rebuild).
 
 ## Artifacts
 
@@ -13,8 +12,8 @@ in the repository log at handoff.
 | `CrossRate-0.1.2-ios-signed-dev.ipa` | **Signed development IPA** | Device-specific install; 7-day profile |
 
 ```text
-3010b68894cbe353a24eecad4b6689c9495e5ffe4ba7f169262a16dd7e93fef7  CrossRate-0.1.2-android-arm64.apk
-8d025cb5005aebb968d57e5633a662fcbd02e93d7ccf60930cc95a25ec0b2797  CrossRate-0.1.2-ios-signed-dev.ipa
+1fee00908e873015e0bfffc8b97227b03471157c21f9a4f1ef9f8be0f9338a94  CrossRate-0.1.2-android-arm64.apk
+e62ef36e78649fa55cfbc13f09b678a66914f3c32f6a2f045280dfd778816e9c  CrossRate-0.1.2-ios-signed-dev.ipa
 ```
 
 These binaries are gitignored and distributed out-of-band. `SHA256SUMS` and this
@@ -76,6 +75,9 @@ report are tracked; verify with:
   Delivery still depends on installing/subscribing in ntfy and OS settings.
   Provider acceptance was verified against public ntfy.sh (title/body/priority/
   click returned by the topic poll); no phone displayed it here.
+- The ntfy enrollment deadlock was fixed and verified on the final APK: tapping
+  **Refresh topic** immediately changed the stored topic and the server row
+  (`cr-15a87f…` → `cr-20768e…`, platform `ntfy`, no restart).
 - The Android notification permission prompt was observed; missing Firebase
   configuration is handled without crashing.
 - No locked-screen notification was observed on a physical phone.

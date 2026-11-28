@@ -447,17 +447,18 @@ Sign the APK with a persistent release key and verify its signature. Export and 
   restore, rollback, signing and recovery commands.
 - **Signed Android release APK**:
   - `artifacts/mobile/CrossRate-0.1.2-android-arm64.apk`
-  - SHA-256 `3010b68894cbe353a24eecad4b6689c9495e5ffe4ba7f169262a16dd7e93fef7`
+  - SHA-256 `1fee00908e873015e0bfffc8b97227b03471157c21f9a4f1ef9f8be0f9338a94`
   - certificate `CN=CrossRate, OU=Mobile, O=CrossRate, L=Dubai, C=AE`
   - installed/launched on arm64 emulator.
 - **Signed iOS development IPA** (free Personal Team):
   - `artifacts/mobile/CrossRate-0.1.2-ios-signed-dev.ipa`
-  - SHA-256 `8d025cb5005aebb968d57e5633a662fcbd02e93d7ccf60930cc95a25ec0b2797`
+  - SHA-256 `e62ef36e78649fa55cfbc13f09b678a66914f3c32f6a2f045280dfd778816e9c`
   - signed by `Apple Development: boubouh.karim@gmail.com`, team `7869M78A5Z`
   - profile expires **2026-12-04**, provisioned device `00008130-0001056C1061401C` (“Karim’s iPhone”)
   - **no `aps-environment`**: a Personal Team cannot provision Push Notifications
-  - installed and verified on the physical iPhone (live dashboard, localized
-    book, credentials persisted across relaunch) via a temporary HTTPS tunnel
+  - installed and verified on the physical iPhone (live dashboard, Binance
+    web-request parity, credentials persisted across relaunch) via a temporary
+    HTTPS tunnel; the final rebuilt IPA is installed, pending an unlock/relaunch
 - `artifacts/mobile/SHA256SUMS` lists both artifacts; `BUILD-REPORT.md` records details.
 - `docker compose -f docker-compose.dokploy.yml config` exits 0 with temporary
   secret files (one replica, `/data` volume, port 8080, stop-first update policy).
@@ -526,7 +527,7 @@ The implementing agent must:
 
 The task is complete when both signed artifacts install on Karim's devices, each device controls an independent monitor on Dokploy, and background alerts have been observed on both locked phones.
 
-**Handoff assessment (2026-11-28): both signed artifacts exist and the iOS IPA is installed on the physical phone.** The core, service, native projects, remote client, secure storage, localized Binance book and ntfy fallback are implemented. Remaining: install the APK on a physical Android, install/subscribe in ntfy and observe a locked-screen alert, deploy on Dokploy (credentials/domain still needed), and optionally enroll in the paid Apple program for direct APNs.
+**Handoff assessment (2026-11-28): both signed artifacts exist and the iOS IPA is installed on the physical phone.** The core, service, native projects, remote client, secure storage, Binance web-request parity and ntfy fallback are implemented. Remaining: unlock/relaunch the final iPhone build, install the APK on a physical Android, install/subscribe in ntfy and observe a locked-screen alert, deploy on Dokploy (credentials/domain still needed), and optionally enroll in the paid Apple program for direct APNs.
 
 
 Missing Apple membership, signing material, deployment access, or physical-device access must be recorded as a concrete release blocker; builds and mocked push tests alone do not establish completion.
