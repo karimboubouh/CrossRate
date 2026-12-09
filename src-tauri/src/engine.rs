@@ -31,7 +31,6 @@ pub async fn run(app: AppHandle) {
             log_line("status item rect unavailable");
         }
     }
-    let data_dir = crate::settings::dir(&app);
 
     let data_dir = crate::settings::dir(&app);
 
