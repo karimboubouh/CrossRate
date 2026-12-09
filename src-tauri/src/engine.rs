@@ -6,8 +6,9 @@ use crate::state::AppState;
 #[cfg(desktop)]
 use crate::tray;
 use crate::util::{log_line, now_ms};
-use crossrate_core::alert::alert_text;
-use crossrate_core::engine::{fetch_market, finish_poll, summarize};
+use crossrate_core::alert::alert_text_for;
+use crossrate_core::engine::{fetch_market, finish_poll_with_history, summarize};
+use crossrate_core::history;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -30,6 +31,9 @@ pub async fn run(app: AppHandle) {
             log_line("status item rect unavailable");
         }
     }
+    let data_dir = crate::settings::dir(&app);
+
+    let data_dir = crate::settings::dir(&app);
 
     loop {
         let started = Instant::now();
@@ -72,9 +76,17 @@ pub async fn run(app: AppHandle) {
         let next_poll_ms = now + interval_ms as i64;
 
         let previous = state.snapshot.read().await.clone();
-        let (snapshot, fresh_alert) = {
+        let (snapshot, fresh_alert, improved) = {
+            let mut hist = state.history.lock().await;
+            // Rate history is per pair and lives next to the settings file.
+            if !hist.is_for(&settings.fiat_a, &settings.fiat_b) {
+                if hist.dirty {
+                    let _ = history::save(&data_dir, &mut hist, now);
+                }
+                *hist = history::load(&data_dir, &settings.fiat_a, &settings.fiat_b);
+            }
             let mut alert = state.alert.lock().await;
-            let result = finish_poll(
+            let result = finish_poll_with_history(
                 &settings,
                 rev,
                 data,
@@ -82,8 +94,14 @@ pub async fn run(app: AppHandle) {
                 next_poll_ms,
                 previous.as_ref(),
                 &mut alert,
+                Some(&mut hist),
             );
-            (result.snapshot, result.fresh_alert)
+            if hist.should_save(now) {
+                if let Err(error) = history::save(&data_dir, &mut hist, now) {
+                    log_line(&format!("history save failed: {error}"));
+                }
+            }
+            (result.snapshot, result.fresh_alert, result.improved)
         };
 
         if failed {
@@ -93,7 +111,7 @@ pub async fn run(app: AppHandle) {
         }
 
         if fresh_alert {
-            let (title, body) = alert_text(&snapshot, &settings);
+            let (title, body) = alert_text_for(&snapshot, &settings, improved);
             log_line(&format!("ALERT \"{title}\" | \"{body}\""));
             if settings.alert_notification {
                 alerts::notify(&app, &title, &body);

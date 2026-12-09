@@ -17,6 +17,8 @@ pub struct AppState {
     pub wake: Notify,
     pub fx: RwLock<FxState>,
     pub alert: Mutex<AlertState>,
+    /// Rolling rate history for the current pair (loaded lazily by the engine).
+    pub history: Mutex<crossrate_core::history::History>,
     /// Serialises settings writes so concurrent saves cannot interleave.
     pub save_lock: Mutex<()>,
     /// When the popup last hid itself because it lost focus (ms since epoch).
@@ -51,6 +53,7 @@ impl AppState {
             wake: Notify::new(),
             fx: RwLock::new(FxState::default()),
             alert: Mutex::new(AlertState::default()),
+            history: Mutex::new(crossrate_core::history::History::default()),
             save_lock: Mutex::new(()),
             #[cfg(desktop)]
             last_hidden_ms: std::sync::atomic::AtomicI64::new(0),

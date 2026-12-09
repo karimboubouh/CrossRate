@@ -2,9 +2,10 @@
 
 use crate::db::{Db, RecordPollOutcome};
 use crate::types::{MonitorHealth, PushDraft};
-use crossrate_core::alert::alert_text;
+use crossrate_core::alert::alert_text_for;
+use crossrate_core::history::History;
 use crossrate_core::engine::{
-    fetch_market, finish_poll, PollData,
+    fetch_market, finish_poll_with_history, PollData,
 };
 use crossrate_core::fx::FxState;
 use crossrate_core::model::Settings;
@@ -291,6 +292,9 @@ fn stagger_for(device_id: &str) -> u64 {
 async fn run(deps: MonitorDeps, device_id: String, handle: MonitorHandle) {
     let mut fx = FxState::default();
     let mut last_key: Option<(String, String, Option<f64>)> = None;
+    // Rate history for the peak gate. Kept in memory per device: after a
+    // restart the gate stays open (target only) until a day of history exists.
+    let mut history = History::default();
     let mut failures: u32 = 0;
     let mut first = true;
 
@@ -403,7 +407,7 @@ async fn run(deps: MonitorDeps, device_id: String, handle: MonitorHandle) {
         };
         let next_poll_ms = now + interval_ms as i64;
 
-        let result = finish_poll(
+        let result = finish_poll_with_history(
             &settings,
             revision,
             data,
@@ -411,6 +415,7 @@ async fn run(deps: MonitorDeps, device_id: String, handle: MonitorHandle) {
             next_poll_ms,
             previous.as_ref(),
             &mut alert,
+            Some(&mut history),
         );
 
         // Persist the transition and its pending event together. Only a valid
@@ -418,7 +423,8 @@ async fn run(deps: MonitorDeps, device_id: String, handle: MonitorHandle) {
         let push = if result.fresh_alert && settings.alert_notification {
             match deps.db.load_push_token(&device_id).await {
                 Ok(Some(token)) if !token.invalid => {
-                    let (title, body) = alert_text(&result.snapshot, &settings);
+                    let (title, body) =
+                        alert_text_for(&result.snapshot, &settings, result.improved);
                     tracing::info!(
                         device = %device_id,
                         title = %title,

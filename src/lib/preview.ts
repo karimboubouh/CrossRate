@@ -41,6 +41,17 @@ export function installPreview(api: Api): void {
   target.openAdvertiser = async () => {};
   target.playSound = async () => {};
   target.testAlert = async () => {};
+  const noTrades = {
+    count: 0,
+    totalA: 0,
+    totalB: 0,
+    realizedRate: null,
+    slippagePct: null,
+    gainVsMidB: null,
+    last: null,
+  };
+  target.recordTrade = async () => noTrades;
+  target.tradeStats = async () => noTrades;
   target.setAppearance = async () => {};
   target.setWindowHeight = async () => {};
   target.hideWindow = async () => {};

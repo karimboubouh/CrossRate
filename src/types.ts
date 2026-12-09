@@ -54,7 +54,17 @@ export interface Snapshot {
   fiatB: string;
   buy: LegView;
   sell: LegView;
+  /** Gross cross rate of the best executable pair (before costs). */
   j: number | null;
+  /** Rate after the configured costs at `quoteAmount`; what the alert uses. */
+  jNet: number | null;
+  quoteAmount: number;
+  /** 0..100 rank of `j` among the last `historyDays` of executable rates. */
+  percentile: number | null;
+  /** Rate at the configured peak percentile (where the "top band" starts). */
+  peakRate: number | null;
+  historyHours: number;
+  peakOk: boolean;
   jSecond: number | null;
   fragile: boolean;
   threshold: number;
@@ -109,6 +119,34 @@ export interface Settings {
   outlierPct: number;
   launchAtLogin: boolean;
   theme: ThemeMode;
+  costPct: number;
+  fixedCostB: number;
+  hysteresisPct: number;
+  peakPercentile: number;
+  historyDays: number;
+  requireRobust: boolean;
+  renotifyStepPct: number;
+}
+
+export interface Trade {
+  ts: number;
+  fiatA: string;
+  fiatB: string;
+  amountA: number;
+  amountB: number;
+  quotedNet: number | null;
+  quotedGross: number | null;
+  mid: number | null;
+}
+
+export interface TradeStats {
+  count: number;
+  totalA: number;
+  totalB: number;
+  realizedRate: number | null;
+  slippagePct: number | null;
+  gainVsMidB: number | null;
+  last: Trade | null;
 }
 
 export interface FiatInfo {

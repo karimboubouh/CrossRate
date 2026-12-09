@@ -10,8 +10,10 @@ pub mod binance;
 pub mod engine;
 pub mod filters;
 pub mod fx;
+pub mod history;
 pub mod http;
 pub mod model;
+pub mod signal;
 pub mod util;
 
 pub use model::*;
