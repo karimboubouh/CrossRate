@@ -5,7 +5,9 @@ use crate::alerts;
 use crate::binance::{self, Query};
 use crate::filters;
 use crate::fx;
+use crate::history::{self, History};
 use crate::model::*;
+use crate::signal::{self, AlertEvent};
 use crate::state::AppState;
 use crate::tray;
 use crate::util::{fmt_amount_compact, fmt_amount_grouped, fmt_rate, now_ms};
@@ -30,6 +32,7 @@ pub async fn run(app: AppHandle) {
     } else {
         crate::util::log_line("status item rect unavailable");
     }
+    let data_dir = crate::settings::dir(&app);
 
     loop {
         let started = Instant::now();
@@ -107,34 +110,49 @@ pub async fn run(app: AppHandle) {
             let previous = state.snapshot.read().await.clone();
             merge_stale(&mut snapshot, previous.as_ref());
 
-            // Unknown data neither arms nor clears an alert.
-            let alert = state.alert.lock().await;
+            // Unknown data neither arms nor clears an alert — until it is too
+            // old to stand behind, then the alert is withdrawn silently.
+            let mut alert = state.alert.lock().await;
+            if signal::expire_if_stale(&mut alert, snapshot.ts, now) {
+                crate::util::log_line("alert withdrawn: market data too old");
+            }
             snapshot.alert_active = alert.active;
             snapshot.alert_since = alert.since;
             snapshot.alert_count = alert.count;
         } else {
             consecutive_failures = 0;
 
-            let (active, since, count, fresh_alert) = {
+            // History: record the executable rate, then rank the current one.
+            {
+                let mut hist = state.history.lock().await;
+                if !hist.is_for(&settings.fiat_a, &settings.fiat_b) {
+                    if hist.dirty {
+                        let _ = history::save(&data_dir, &mut hist, now);
+                    }
+                    *hist = history::load(&data_dir, &settings.fiat_a, &settings.fiat_b);
+                }
+                if snapshot.feasible.ok {
+                    if let Some(j) = snapshot.j {
+                        hist.record(now, j);
+                    }
+                }
+                apply_rank(&mut snapshot, &hist, &settings, now);
+                if hist.should_save(now) {
+                    if let Err(error) = history::save(&data_dir, &mut hist, now) {
+                        crate::util::log_line(&format!("history save failed: {error}"));
+                    }
+                }
+            }
+
+            let (event, active, since, count) = {
                 let mut alert = state.alert.lock().await;
-                let was_active = alert.active;
-                // A missing tradable size blocks a *new* alert, but a live alert
-                // only clears when the rate itself drops below target; otherwise
-                // a momentarily thin book would re-arm and re-notify.
-                let active = snapshot.rate_met && (snapshot.feasible.ok || was_active);
-                if active && !was_active {
-                    alert.since = Some(now);
-                    alert.count = alert.count.saturating_add(1);
-                }
-                if !active {
-                    alert.since = None;
-                }
-                alert.active = active;
-                (active, alert.since, alert.count, active && !was_active)
+                let event = signal::step(&mut alert, &snapshot, &settings, now);
+                (event, alert.active, alert.since, alert.count)
             };
 
-            if fresh_alert {
-                let (title, body) = alert_text(&snapshot, &settings);
+            if event != AlertEvent::None {
+                let (title, body) =
+                    alert_text_for(&snapshot, &settings, event == AlertEvent::Improved);
                 crate::util::log_line(&format!("ALERT \"{title}\" | \"{body}\""));
                 if settings.alert_notification {
                     alerts::notify(&app, &title, &body);
@@ -154,11 +172,16 @@ pub async fn run(app: AppHandle) {
         tray::update(&app, &snapshot);
 
         crate::util::log_line(&format!(
-            "{}→{} j={} R={} buy={}({}/{}) sell={}({}/{}) alert={}{}{}{}{}",
+            "{}→{} j={} net={} R={} pct={} buy={}({}/{}) sell={}({}/{}) alert={}{}{}{}{}",
             snapshot.fiat_a,
             snapshot.fiat_b,
             snapshot.j.map(fmt_rate).unwrap_or_else(|| "-".into()),
+            snapshot.j_net.map(fmt_rate).unwrap_or_else(|| "-".into()),
             fmt_rate(snapshot.threshold),
+            snapshot
+                .percentile
+                .map(|p| format!("{p:.0}"))
+                .unwrap_or_else(|| "-".into()),
             snapshot
                 .buy
                 .best
@@ -237,8 +260,10 @@ async fn fetch_leg(client: &reqwest::Client, settings: &Settings, side: LegSide)
                     pay_methods = raw.pay_methods;
                 }
                 let mut kept = filters::apply(raw.offers, side, side_filters, band);
-                let want_more =
-                    kept.is_empty() && total > (page * PAGE_ROWS) as i64 && page < 3;
+                // Page on while nothing usable came back. Bait ads are shown
+                // but never used, so a page of only bait counts as empty.
+                let usable = kept.iter().any(|offer| !offer.suspicious);
+                let want_more = !usable && total > (page * PAGE_ROWS) as i64 && page < 3;
                 collected.append(&mut kept);
                 if want_more {
                     page += 1;
@@ -261,7 +286,7 @@ async fn fetch_leg(client: &reqwest::Client, settings: &Settings, side: LegSide)
     // Keep a deeper candidate set than the UI shows: the best individually
     // priced ads are not always the ones that can be paired at a tradable size.
     let passed = collected.len();
-    let best = collected.first().cloned();
+    let best = collected.iter().find(|offer| !offer.suspicious).cloned();
     let offers: Vec<Offer> = collected.into_iter().take(MAX_CANDIDATES).collect();
 
     LegView {
@@ -277,37 +302,60 @@ async fn fetch_leg(client: &reqwest::Client, settings: &Settings, side: LegSide)
     }
 }
 
-/// The cheapest buy ad and the most expensive sell ad are not necessarily
-/// tradable at the same size. Pick the pair with the best cross rate whose
-/// advertised limits actually overlap, so the headline rate is actionable.
-fn resolve_pair(mut buy: LegView, mut sell: LegView, settings: &Settings) -> (LegView, LegView) {
+/// Best executable pair: highest cross rate among buy/sell ads whose limits
+/// overlap. Ads flagged as bait (price far from the book median) are never
+/// used, and `skip_buy` / `skip_sell` remove one ad by id (for fragility).
+fn best_pair(
+    buy: &[Offer],
+    sell: &[Offer],
+    settings: &Settings,
+    skip_buy: Option<&str>,
+    skip_sell: Option<&str>,
+) -> Option<(usize, usize, f64)> {
     let mut best: Option<(usize, usize, f64)> = None;
-
-    for (bi, buy_offer) in buy.offers.iter().enumerate() {
-        if buy_offer.price <= 0.0 {
+    for (bi, buy_offer) in buy.iter().enumerate() {
+        if buy_offer.price <= 0.0
+            || buy_offer.suspicious
+            || skip_buy.is_some_and(|id| id == buy_offer.adv_no)
+        {
             continue;
         }
-        for (si, sell_offer) in sell.offers.iter().enumerate() {
-            if sell_offer.price <= 0.0 {
+        for (si, sell_offer) in sell.iter().enumerate() {
+            if sell_offer.price <= 0.0
+                || sell_offer.suspicious
+                || skip_sell.is_some_and(|id| id == sell_offer.adv_no)
+            {
+                continue;
+            }
+            let j = sell_offer.price / buy_offer.price;
+            if best.is_some_and(|(_, _, current)| j <= current) {
                 continue;
             }
             if !filters::feasibility(buy_offer, sell_offer, settings).ok {
                 continue;
             }
-            let j = sell_offer.price / buy_offer.price;
-            if best.map_or(true, |(_, _, current)| j > current) {
-                best = Some((bi, si, j));
-            }
+            best = Some((bi, si, j));
         }
     }
+    best
+}
 
-    if let Some((bi, si, _)) = best {
+/// The cheapest buy ad and the most expensive sell ad are not necessarily
+/// tradable at the same size. Pick the pair with the best cross rate whose
+/// advertised limits actually overlap, so the headline rate is actionable.
+fn resolve_pair(mut buy: LegView, mut sell: LegView, settings: &Settings) -> (LegView, LegView) {
+    if let Some((bi, si, _)) = best_pair(&buy.offers, &sell.offers, settings, None, None) {
         if let Some(offer) = buy.offers.get(bi).cloned() {
             buy.best = Some(offer);
         }
         if let Some(offer) = sell.offers.get(si).cloned() {
             sell.best = Some(offer);
         }
+    } else {
+        // Nothing pairs up: show the best non-bait ad on each side so the UI
+        // can explain the size mismatch.
+        buy.best = buy.offers.iter().find(|offer| !offer.suspicious).cloned();
+        sell.best = sell.offers.iter().find(|offer| !offer.suspicious).cloned();
     }
 
     (buy, sell)
@@ -350,12 +398,37 @@ pub(crate) fn merge_stale(snapshot: &mut Snapshot, previous: Option<&Snapshot>) 
     snapshot.buy = previous.buy.clone();
     snapshot.sell = previous.sell.clone();
     snapshot.j = previous.j;
+    snapshot.j_net = previous.j_net;
+    snapshot.quote_amount = previous.quote_amount;
     snapshot.j_second = previous.j_second;
     snapshot.fragile = previous.fragile;
     snapshot.feasible = previous.feasible.clone();
     snapshot.rate_met = previous.rate_met;
     snapshot.spread_pct = previous.spread_pct;
+    snapshot.percentile = previous.percentile;
+    snapshot.peak_rate = previous.peak_rate;
+    snapshot.history_hours = previous.history_hours;
+    snapshot.peak_ok = previous.peak_ok;
     snapshot.ts = previous.ts;
+}
+
+/// Rank the current rate against recent history and decide whether the peak
+/// gate is open. While history is too short to judge, the gate stays open and
+/// the target alone decides.
+pub(crate) fn apply_rank(snapshot: &mut Snapshot, hist: &History, settings: &Settings, now: i64) {
+    snapshot.history_hours = hist.coverage_hours(now, settings.history_days);
+    let pct = if settings.peak_percentile > 0.0 {
+        settings.peak_percentile
+    } else {
+        90.0
+    };
+    let rank = snapshot
+        .j
+        .and_then(|j| hist.rank(now, settings.history_days, j, pct));
+    snapshot.percentile = rank.map(|r| r.percentile);
+    snapshot.peak_rate = rank.map(|r| r.peak_rate);
+    snapshot.peak_ok = settings.peak_percentile <= 0.0
+        || rank.map_or(true, |r| r.percentile >= settings.peak_percentile);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -373,17 +446,25 @@ fn compose(
     let best_buy = buy.best.clone();
     let best_sell = sell.best.clone();
 
-    let (j, feasible, rate_met, alert_active, fragile, j_second) =
+    let mut quote_amount = settings.notify_amount.max(1.0);
+    let (j, j_net, feasible, rate_met, alert_active, fragile, j_second) =
         match (best_buy.as_ref(), best_sell.as_ref()) {
             (Some(buy_offer), Some(sell_offer)) => {
                 let j = sell_offer.price / buy_offer.price;
                 let feasible = filters::feasibility(buy_offer, sell_offer, settings);
-                let rate_met = j >= settings.threshold;
-                let alert_active = rate_met && feasible.ok;
-                let (j_second, fragile) =
-                    runner_up(&buy, &sell, settings, settings.threshold, alert_active);
+                quote_amount = quoted_amount_for(settings, &feasible).0;
+                let j_net = net_rate(settings, j, quote_amount);
+                let rate_met = j_net >= settings.threshold;
+                let (j_second, fragile) = if rate_met && feasible.ok {
+                    runner_up(&buy, &sell, settings, quote_amount)
+                } else {
+                    (None, false)
+                };
+                let robust_ok = !settings.require_robust || !fragile;
+                let alert_active = rate_met && feasible.ok && robust_ok;
                 (
                     Some(j),
+                    Some(j_net),
                     feasible,
                     rate_met,
                     alert_active,
@@ -393,6 +474,7 @@ fn compose(
             }
             _ => (
                 None,
+                None,
                 Feasible::none("Waiting for matching offers on both legs"),
                 false,
                 false,
@@ -401,8 +483,9 @@ fn compose(
             ),
         };
 
-    let spread_pct = match (j, mid) {
-        (Some(j), Some(mid)) if mid > 0.0 => Some((j / mid - 1.0) * 100.0),
+    // Edge over mid-market, measured on what actually lands after costs.
+    let spread_pct = match (j_net, mid) {
+        (Some(net), Some(mid)) if mid > 0.0 => Some((net / mid - 1.0) * 100.0),
         _ => None,
     };
 
@@ -421,6 +504,12 @@ fn compose(
         buy,
         sell,
         j,
+        j_net,
+        quote_amount,
+        percentile: None,
+        peak_rate: None,
+        history_hours: 0.0,
+        peak_ok: true,
         j_second,
         fragile,
         threshold: settings.threshold,
@@ -444,52 +533,34 @@ fn compose(
     }
 }
 
-/// Best achievable cross rate if the single top offer disappears on either side.
+/// What the opportunity is worth if either chosen ad disappears: the best
+/// remaining executable pair without the buy ad, and without the sell ad.
+/// Returns the worse of the two, and whether that falls below the target.
+/// With no executable alternative at all the opportunity rests on one ad, so
+/// it is fragile by definition.
 fn runner_up(
     buy: &LegView,
     sell: &LegView,
     settings: &Settings,
-    threshold: f64,
-    active: bool,
+    amount_a: f64,
 ) -> (Option<f64>, bool) {
-    // `best` may not be offers[0] after resolve_pair(), so locate the actual
-    // pair members and take the next advertisement on each side.
-    let index_of = |leg: &LegView| {
-        leg.best
-            .as_ref()
-            .and_then(|best| leg.offers.iter().position(|offer| offer.adv_no == best.adv_no))
-            .unwrap_or(0)
+    let (Some(buy_top), Some(sell_top)) = (buy.best.as_ref(), sell.best.as_ref()) else {
+        return (None, false);
     };
-    let (buy_index, sell_index) = (index_of(buy), index_of(sell));
+    let without_buy = best_pair(&buy.offers, &sell.offers, settings, Some(&buy_top.adv_no), None)
+        .map(|(_, _, j)| j);
+    let without_sell =
+        best_pair(&buy.offers, &sell.offers, settings, None, Some(&sell_top.adv_no))
+            .map(|(_, _, j)| j);
 
-    let buy_top = buy.offers.get(buy_index);
-    let buy_next = buy.offers.get(buy_index + 1);
-    let sell_top = sell.offers.get(sell_index);
-    let sell_next = sell.offers.get(sell_index + 1);
-
-    // Only count an alternative that could actually be executed; a cheaper ad
-    // whose limits cannot meet the counterparty is not a real fallback.
-    let mut alternatives: Vec<f64> = Vec::new();
-    if let (Some(buy_top), Some(sell_next)) = (buy_top, sell_next) {
-        if filters::feasibility(buy_top, sell_next, settings).ok {
-            alternatives.push(sell_next.price / buy_top.price);
-        }
-    }
-    if let (Some(buy_next), Some(sell_top)) = (buy_next, sell_top) {
-        if filters::feasibility(buy_next, sell_top, settings).ok {
-            alternatives.push(sell_top.price / buy_next.price);
-        }
-    }
-
-    let best_alternative = alternatives
-        .into_iter()
-        .filter(|value| value.is_finite() && *value > 0.0)
-        .reduce(f64::max);
-
-    // Only call it fragile when we actually know of an alternative that drops
-    // below R. With a single ad per leg we have no evidence either way.
-    let fragile = active && best_alternative.is_some_and(|alt| alt < threshold);
-    (best_alternative, fragile)
+    let worst_case = match (without_buy, without_sell) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        _ => None,
+    };
+    let fragile = worst_case.map_or(true, |alt| {
+        net_rate(settings, alt, amount_a) < settings.threshold
+    });
+    (worst_case, fragile)
 }
 
 /// How the quoted size relates to what the user configured.
@@ -505,10 +576,10 @@ pub enum SizeQuote {
 
 /// The size to quote: the user's configured amount, clamped into the window
 /// that is actually tradable right now.
-pub fn quoted_amount(settings: &Settings, snapshot: &Snapshot) -> (f64, SizeQuote) {
+pub fn quoted_amount_for(settings: &Settings, feasible: &Feasible) -> (f64, SizeQuote) {
     let want = settings.notify_amount.max(1.0);
-    if snapshot.feasible.ok {
-        let (low, high) = (snapshot.feasible.a_min, snapshot.feasible.a_max);
+    if feasible.ok {
+        let (low, high) = (feasible.a_min, feasible.a_max);
         if high >= low && high > 0.0 {
             if want > high {
                 return (high, SizeQuote::Capped);
@@ -521,6 +592,10 @@ pub fn quoted_amount(settings: &Settings, snapshot: &Snapshot) -> (f64, SizeQuot
     (want, SizeQuote::Exact)
 }
 
+pub fn quoted_amount(settings: &Settings, snapshot: &Snapshot) -> (f64, SizeQuote) {
+    quoted_amount_for(settings, &snapshot.feasible)
+}
+
 fn quote_prefix(quote: SizeQuote) -> &'static str {
     match quote {
         SizeQuote::Exact => "",
@@ -529,48 +604,69 @@ fn quote_prefix(quote: SizeQuote) -> &'static str {
     }
 }
 
-/// Alert copy. Leads with the P2P rate, then the money at the configured size.
-/// Deliberately avoids internal vocabulary: no "j", no "R".
+/// Alert copy for a fresh alert.
 pub fn alert_text(snapshot: &Snapshot, settings: &Settings) -> (String, String) {
+    alert_text_for(snapshot, settings, false)
+}
+
+/// Alert copy. Leads with the rate you actually get (after costs), then the
+/// money at the configured size, how unusual the rate is, and the edge over
+/// mid-market. Deliberately avoids internal vocabulary: no "j", no "R".
+pub fn alert_text_for(snapshot: &Snapshot, settings: &Settings, improved: bool) -> (String, String) {
     let a = &settings.fiat_a;
     let b = &settings.fiat_b;
-    let rate = snapshot.j.unwrap_or(0.0);
-    let title = format!("{a} → {b} · {}", fmt_rate(rate));
-
+    let gross = snapshot.j.unwrap_or(0.0);
     let (amount, quote) = quoted_amount(settings, snapshot);
-    let lead = quote_prefix(quote);
-    let received = amount * rate;
+    let has_costs = settings.cost_pct > 0.0 || settings.fixed_cost_b > 0.0;
+    let received = if gross > 0.0 {
+        net_received(settings, gross, amount)
+    } else {
+        0.0
+    };
+    let rate = if amount > 0.0 { received / amount } else { 0.0 };
 
-    let body = match snapshot.mid {
+    let title = if improved {
+        format!("{a} → {b} · {} — improved", fmt_rate(rate))
+    } else {
+        format!("{a} → {b} · {}", fmt_rate(rate))
+    };
+
+    let mut body = format!(
+        "{}{} {} buys {} {}{}",
+        quote_prefix(quote),
+        fmt_amount_grouped(amount),
+        a,
+        fmt_amount_grouped(received),
+        b,
+        if has_costs { " after costs" } else { "" },
+    );
+    match snapshot.mid {
         Some(mid) if mid > 0.0 => {
-            let at_bank = amount * mid;
-            let gain = received - at_bank;
+            let gain = received - amount * mid;
             let pct = (rate / mid - 1.0) * 100.0;
-            format!(
-                "{}{} {} buys {} {}. Bank rate {} — {} {} ({:+.1}%) better.",
-                lead,
-                fmt_amount_grouped(amount),
-                a,
-                fmt_amount_grouped(received),
-                b,
+            body.push_str(&format!(
+                ". Mid-market {} — {} {} ({:+.1}%) {}.",
                 fmt_rate(mid),
                 signed_amount(gain),
                 b,
-                pct
-            )
+                pct,
+                if gain >= 0.0 { "better" } else { "worse" }
+            ));
         }
-        _ => format!(
-            "{}{} {} buys {} {} at {} {} per {}.",
-            lead,
-            fmt_amount_grouped(amount),
-            a,
-            fmt_amount_grouped(received),
-            b,
-            fmt_rate(rate),
-            b,
-            a
-        ),
-    };
+        _ => body.push_str(&format!(" at {} {} per {}.", fmt_rate(rate), b, a)),
+    }
+
+    if let Some(pct) = snapshot.percentile {
+        let top = (100.0 - pct).max(1.0);
+        body.push_str(&format!(
+            " Top {:.0}% of the last {} days.",
+            top, settings.history_days
+        ));
+    }
+
+    if snapshot.fragile {
+        body.push_str(" Rests on a single ad.");
+    }
 
     (title, body)
 }
@@ -582,6 +678,7 @@ fn signed_amount(value: f64) -> String {
         fmt_amount_grouped(value)
     }
 }
+
 
 #[cfg(test)]
 mod tests {
@@ -637,8 +734,10 @@ mod tests {
     #[test]
     fn computes_cross_rate_and_alert() {
         let s = settings();
-        let buy = leg(LegSide::Buy, "AED", vec![offer("b1", 3.69)]);
-        let sell = leg(LegSide::Sell, "MAD", vec![offer("s1", 10.85)]);
+        // A second ad on each side keeps the opportunity above target if
+        // either top ad disappears, so it is not fragile.
+        let buy = leg(LegSide::Buy, "AED", vec![offer("b1", 3.69), offer("b2", 3.70)]);
+        let sell = leg(LegSide::Sell, "MAD", vec![offer("s1", 10.85), offer("s2", 10.84)]);
         let snap = compose(&s, 1, buy, sell, Some(2.726018), "manual".into(), 0, 0, 0);
         let j = snap.j.unwrap();
         assert!((j - 2.940379).abs() < 1e-5, "j={j}");
@@ -695,15 +794,113 @@ mod tests {
     }
 
     #[test]
-    fn not_fragile_without_alternatives() {
+    fn single_ad_per_leg_is_fragile() {
+        // One ad per leg: if either disappears there is nothing left, so the
+        // opportunity rests on a single ad.
         let s = settings();
-        // One ad per leg: no runner-up evidence, so we do not claim fragility.
+        let buy = leg(LegSide::Buy, "AED", vec![offer("b1", 3.69)]);
+        let sell = leg(LegSide::Sell, "MAD", vec![offer("s1", 10.85)]);
+        let snap = compose(&s, 1, buy.clone(), sell.clone(), None, "unavailable".into(), 0, 0, 0);
+        assert!(snap.rate_met && snap.feasible.ok);
+        assert!(snap.j_second.is_none());
+        assert!(snap.fragile);
+        assert!(!snap.alert_active, "robust opportunities are required by default");
+
+        let lenient = Settings {
+            require_robust: false,
+            ..settings()
+        };
+        let snap = compose(&lenient, 1, buy, sell, None, "unavailable".into(), 0, 0, 0);
+        assert!(snap.alert_active);
+    }
+
+    #[test]
+    fn fragile_when_losing_either_ad_breaks_the_target() {
+        // Losing the buy ad still leaves 10.85/3.70 = 2.932, but losing the sell
+        // ad leaves only 9.80/3.69 = 2.656: one bad side is enough.
+        let s = settings();
+        let buy = leg(LegSide::Buy, "AED", vec![offer("b1", 3.69), offer("b2", 3.70)]);
+        let sell = leg(LegSide::Sell, "MAD", vec![offer("s1", 10.85), offer("s2", 9.80)]);
+        let snap = compose(&s, 1, buy, sell, None, "unavailable".into(), 0, 0, 0);
+        assert!(snap.fragile);
+        assert!((snap.j_second.unwrap() - 9.80 / 3.69).abs() < 1e-9);
+    }
+
+    #[test]
+    fn costs_are_taken_before_the_target() {
+        // Gross 10.85/3.69 = 2.940; 7% all-in costs leave 2.735 < 2.75.
+        let s = Settings {
+            cost_pct: 7.0,
+            require_robust: false,
+            ..settings()
+        };
+        let buy = leg(LegSide::Buy, "AED", vec![offer("b1", 3.69)]);
+        let sell = leg(LegSide::Sell, "MAD", vec![offer("s1", 10.85)]);
+        let snap = compose(&s, 1, buy, sell, Some(2.70), "manual".into(), 0, 0, 0);
+        let net = snap.j_net.unwrap();
+        assert!((net - 2.940379 * 0.93).abs() < 1e-5, "net={net}");
+        assert!(!snap.rate_met);
+        assert!(!snap.alert_active);
+        // The edge over mid-market is measured after costs too.
+        assert!((snap.spread_pct.unwrap() - (net / 2.70 - 1.0) * 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn fixed_cost_is_spread_over_the_quoted_size() {
+        let s = Settings {
+            fixed_cost_b: 100.0,
+            notify_amount: 1_000.0,
+            require_robust: false,
+            ..settings()
+        };
         let buy = leg(LegSide::Buy, "AED", vec![offer("b1", 3.69)]);
         let sell = leg(LegSide::Sell, "MAD", vec![offer("s1", 10.85)]);
         let snap = compose(&s, 1, buy, sell, None, "unavailable".into(), 0, 0, 0);
+        // 1,000 AED -> 2,940.38 MAD - 100 MAD fee = 2.840 per AED.
+        assert!((snap.j_net.unwrap() - 2.840379).abs() < 1e-5);
+    }
+
+    #[test]
+    fn bait_ads_never_drive_the_headline() {
+        let s = Settings {
+            require_robust: false,
+            ..settings()
+        };
+        let mut bait = offer("bait", 3.40);
+        bait.suspicious = true;
+        let (buy, _sell) = resolve_pair(
+            leg(LegSide::Buy, "AED", vec![bait, offer("real", 3.69)]),
+            leg(LegSide::Sell, "MAD", vec![offer("s1", 10.85)]),
+            &s,
+        );
+        assert_eq!(buy.best.as_ref().unwrap().nickname, "real");
+        assert_eq!(buy.offers.len(), 2, "bait stays visible in the list");
+    }
+
+    #[test]
+    fn peak_gate_uses_history() {
+        use crate::history::History;
+        let s = Settings {
+            require_robust: false,
+            peak_percentile: 90.0,
+            ..settings()
+        };
+        let mut hist = History::new("AED", "MAD");
+        // Two days of 2.90..2.99.
+        let t0 = 1_700_000_000_000i64;
+        for minute in 0..2 * 24 * 60 {
+            hist.record(t0 + minute * 60_000, 2.90 + (minute % 10) as f64 * 0.01);
+        }
+        let now = t0 + 2 * 86_400_000;
+        let buy = leg(LegSide::Buy, "AED", vec![offer("b1", 3.69)]);
+        let sell = leg(LegSide::Sell, "MAD", vec![offer("s1", 10.85)]);
+        // 2.940 clears the target but sits mid-pack.
+        let mut snap = compose(&s, 1, buy, sell, None, "unavailable".into(), 0, 0, now);
+        apply_rank(&mut snap, &hist, &s, now);
         assert!(snap.alert_active);
-        assert!(snap.j_second.is_none());
-        assert!(!snap.fragile);
+        assert!(!snap.peak_ok, "percentile {:?}", snap.percentile);
+        assert!(snap.peak_rate.unwrap() >= 2.98);
+        assert!(snap.history_hours >= 47.0);
     }
 
     #[test]
@@ -876,7 +1073,7 @@ mod alert_copy_tests {
         let (title, body) = alert_text(&snapshot, &settings);
         assert_eq!(title, "AED → MAD · 2.913");
         assert!(body.contains("10,000 AED buys 29,130 MAD"), "{body}");
-        assert!(body.contains("Bank rate 2.726"), "{body}");
+        assert!(body.contains("Mid-market 2.726"), "{body}");
         assert!(body.contains("+1,870 MAD"), "{body}");
         assert!(body.contains("+6.9%"), "{body}");
         assert!(!title.contains('j') && !body.contains("R "), "no internal jargon: {title} / {body}");
@@ -900,7 +1097,7 @@ mod alert_copy_tests {
         let (title, body) = alert_text(&snapshot, &settings);
         assert_eq!(title, "AED → MAD · 2.913");
         assert!(body.contains("1,000 AED buys 2,913 MAD"), "{body}");
-        assert!(!body.contains("Bank"), "{body}");
+        assert!(!body.contains("Mid-market"), "{body}");
     }
 }
 
@@ -1014,14 +1211,19 @@ mod quoting_tests {
             "AED",
             vec![offer(3.60, 1.0, 50.0), offer(3.70, 1_000.0, 50_000.0), offer(4.20, 1_000.0, 50_000.0)],
         );
-        let sell = leg(LegSide::Sell, "MAD", vec![offer(10.85, 1_000.0, 100_000.0)]);
+        let sell = leg(
+            LegSide::Sell,
+            "MAD",
+            vec![offer(10.85, 1_000.0, 100_000.0), offer(10.80, 1_000.0, 100_000.0)],
+        );
         let (mut buy, mut sell) = (buy, sell);
         buy.best = buy.offers.get(1).cloned();
         sell.best = sell.offers.first().cloned();
 
         let snapshot = compose(&settings, 1, buy, sell, None, "unavailable".into(), 0, 0, 0);
-        // Best alternative swaps in the ad AFTER the chosen one (4.20), giving
-        // 10.85/4.20 = 2.583, which is below the threshold of 2.5? No: 2.583 > 2.5.
+        // Without the chosen buy ad, the 3.60 ad still cannot trade the size, so
+        // the fallback is 10.85/4.20 = 2.583 (worse than losing the sell ad:
+        // 10.80/3.70 = 2.919).
         let alternative = snapshot.j_second.expect("runner-up expected");
         assert!((alternative - 2.583).abs() < 0.01, "alt={alternative}");
     }

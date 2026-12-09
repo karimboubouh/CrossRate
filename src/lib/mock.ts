@@ -211,6 +211,13 @@ export function mockSettings(): Settings {
     midOverride: null,
     outlierPct: 3,
     launchAtLogin: true,
+    costPct: 0.5,
+    fixedCostB: 0,
+    hysteresisPct: 0.15,
+    peakPercentile: 90,
+    historyDays: 30,
+    requireRobust: true,
+    renotifyStepPct: 0.5,
   };
 }
 
@@ -229,9 +236,9 @@ export function mockSnapshot(scenario: Scenario = "alert", jitter = 0): Snapshot
   const j = empty ? null : idle ? 2.7124 + jitter : 2.9458 + jitter;
   const mid = 2.726018;
   const threshold = settings.threshold;
-  const rateMet = j != null && j >= threshold;
+  const rateMet = j != null && j * (1 - settings.costPct / 100) >= threshold;
   const alertActive = !empty && !idle && rateMet;
-  const spreadPct = j == null ? null : (j / mid - 1) * 100;
+  const spreadPct = j == null ? null : ((j * (1 - settings.costPct / 100)) / mid - 1) * 100;
 
   return {
     ts: Date.now(),
@@ -241,6 +248,12 @@ export function mockSnapshot(scenario: Scenario = "alert", jitter = 0): Snapshot
     buy,
     sell,
     j,
+    jNet: j == null ? null : j * (1 - settings.costPct / 100),
+    quoteAmount: settings.notifyAmount,
+    percentile: empty ? null : idle ? 41 : 96,
+    peakRate: empty ? null : 2.931,
+    historyHours: 30 * 24,
+    peakOk: !idle,
     jSecond: empty ? null : idle ? 2.6 : 2.7412,
     fragile: false,
     threshold,

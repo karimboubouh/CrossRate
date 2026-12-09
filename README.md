@@ -44,14 +44,45 @@ Worked example, with the AED → MAD defaults:
 
 With mid-market at `2.7260` MAD per AED, that is a `+7.9%` premium — a plausible real signal rather than a rounding artefact, which is exactly why the app also shows the spread versus mid.
 
-### Alert state
+### Net rate
+
+`j` is a marketplace price. What lands in your account is lower by whatever the trade
+costs you outside Binance's price: bank or instant-transfer fees, an incoming-transfer fee
+in Morocco, any spread you pay. Two settings capture that, and everything the alert,
+the menu bar and the popup show is **after costs**:
 
 ```text
-alert_active = (j >= R) AND executable size exists
+received_B = amount_A × j × (1 − costs%) − fixed_cost_B
+j_net      = received_B / amount_A          (at the alert trade size)
 ```
 
-- **Fires once** when `alert_active` transitions from `false` to `true` (notification + sound + menu bar badge).
-- **Clears** when `j < R`, or when the executable size disappears — even if the rate is still attractive.
+Set them from your own fills: the **trade journal** (Settings → Trade) logs what you spent
+and received next to the rate CrossRate quoted, and reports the average gap.
+
+### Alert state
+
+An alert **arms** when all of these hold:
+
+```text
+j_net >= R                              # worth it after costs
+AND executable size exists              # both legs overlap in USDT
+AND not fragile (unless allowed)        # survives losing either ad
+AND percentile(j, last N days) >= P     # an unusually good moment (P = 90 by default)
+```
+
+- **Fires once** per opportunity (notification + sound + menu bar badge).
+- **Clears** only when `j_net` falls below `R × (1 − clear margin)` (0.15% by default) or the
+  rate drops more than 10 percentile points below `P`. A rate that wobbles around `R` does
+  not re-notify. A briefly thin book or a fragile reading does not clear a live alert.
+- **Improves**: while live, one more notification is sent each time `j_net` climbs a further
+  0.5% (configurable, 0 = off) above the last notified rate, so a rally that keeps going is
+  not missed.
+- **Failed polls** neither arm nor clear an alert, but an alert whose data is more than
+  10 minutes old is withdrawn silently.
+- **Peak signal**: CrossRate stores the best executable rate of every minute per pair
+  (`history-A-B.json` next to the settings). Until there is a day of history the percentile
+  gate stays open and the target alone decides. Set `R` to the floor you would never trade
+  below, and let the percentile pick the moment.
 - The alert counter reports how many times the opportunity has re-appeared since launch.
 
 ### What is "executable size"?
@@ -70,8 +101,8 @@ Only if that intersection is non-empty does the alert activate. The popup shows 
 
 Binance P2P is an open marketplace, so the top of the book is not always a real offer:
 
-- **Bait ads.** An advert can sit at an attractive price while its advertiser is offline, has a poor completion rate, or rarely finishes orders. A real observed case: an AED sell ad at `3.819` against a `3.69` book median, from an advertiser with a **74% completion rate**, 23 monthly orders and no activity for ~100 minutes. CrossRate's default filters (≥90% completion, ≥20 monthly orders, online within 15 minutes) reject it, and any advert priced more than `3%` away from the page median is additionally flagged **⚠ suspicious** in the UI.
-- **Fragility.** An alert that depends on a single advert can vanish the moment that advert is taken down. CrossRate recomputes the cross rate with the runner-up offer swapped in; if that alternative falls below `R`, the alert is marked **fragile**. When there is only one advert per leg there is no evidence either way, so the app does not claim fragility.
+- **Bait ads.** An advert can sit at an attractive price while its advertiser is offline, has a poor completion rate, or rarely finishes orders. A real observed case: an AED sell ad at `3.819` against a `3.69` book median, from an advertiser with a **74% completion rate**, 23 monthly orders and no activity for ~100 minutes. CrossRate's default filters (≥90% completion, ≥20 monthly orders, online within 15 minutes) reject it, and any advert priced more than `3%` away from the page median is flagged **⚠ suspicious** in the UI and is never used for the headline rate or an alert.
+- **Fragility.** An opportunity that depends on a single advert can vanish the moment that advert is taken down. CrossRate recomputes the best executable pair twice, once without the chosen buy ad and once without the chosen sell ad, and takes the worse of the two. If that falls below `R` after costs, or there is no alternative at all, the opportunity is **fragile**, and by default it does not alert.
 - **Strictness trade-off.** Filters also throw away legitimate but small or low-volume advertisers. That is deliberate: the app is tuned for offers you would actually accept, not for headline rates.
 
 ## Menu bar behaviour
@@ -91,7 +122,10 @@ The notification leads with the **rate you can trade at**, not with internal var
 (`j`, `R`):
 
 > **AED → MAD · 2.931**
-> 10,000 AED buys 29,315 MAD. Bank rate 2.726 — +2,054 MAD (+7.5%) better.
+> 10,000 AED buys 29,315 MAD after costs. Mid-market 2.726 — +2,054 MAD (+7.5%) better. Top 4% of the last 30 days.
+
+The comparison is with **mid-market**, which no bank or remittance service actually pays,
+so the real edge over your bank is larger than the one shown.
 
 The first line is `currency A → currency B · P2P rate`, and the body quotes the money at
 the configurable **alert trade size** (default 10,000 of currency A) against the
@@ -144,12 +178,19 @@ Settings are saved as JSON and applied on the next poll (a save wakes the pollin
 | Alert sound | on, `Glass` | Any of Glass, Ping, Submarine, Funk, Hero, Pop, Purr, Tink (`afplay`) |
 | Menu bar badge | on | Accent-tinted icon while alerting |
 | Launch at login | on | macOS LaunchAgent |
-| Mid-market override | off | Auto from the FX API; can be pinned manually |
+| Mid-market override | off | Auto from the FX API; can be pinned manually (e.g. to the rate your bank or remittance service really quotes) |
+| All-in costs | `0%` | Proportional costs outside the ad price; the alert compares the rate *after* costs to `R` |
+| Fixed cost | `0` B | Per round trip, e.g. an incoming-transfer fee |
+| Only near the top | `90` | Percentile of the last N days the rate must reach; `0` turns the peak signal off |
+| History window | `30` days | 1–90 |
+| Skip fragile | on | No alert for a rate that rests on a single ad |
+| Clear margin | `0.15%` | Hysteresis below `R` before a live alert ends |
+| Notify if it improves by | `0.5%` | One extra alert per step while live; `0` = off |
 | Theme | `system` | `system` / `light` / `dark`; *system* follows the macOS appearance automatically (Settings → Pair → Appearance) |
 
 **Appearance.** The theme setting under **Settings → Pair → Appearance** is `system` (the default, which tracks the macOS appearance automatically as it changes), `light` or `dark`; there is no custom theming beyond that. The panel itself is a native macOS popover — a real `NSVisualEffectView` ("Popover") material applied in Rust behind a transparent webview — so the desktop shows through with the standard system blur, and it falls back to a solid system background when **Reduce Transparency** is on. Text and surfaces use macOS semantic colours and the SF system font, status colours are the system ones (green for profit, orange for warnings, red for errors), and controls plus the alerting menu bar icon take your own macOS accent colour from System Settings.
 
-The mid-market rate comes from `open.er-api.com` (keyless, ECB-derived), cached for 30 minutes with a 2-minute retry backoff after failures. Spread versus mid is `(j / mid - 1) × 100`.
+The mid-market rate comes from `open.er-api.com` (keyless, ECB-derived), cached for 30 minutes with a 2-minute retry backoff after failures. Spread versus mid is `(j_net / mid - 1) × 100`.
 
 ## Build and run
 

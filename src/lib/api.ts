@@ -7,7 +7,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { FiatInfo, Settings, Snapshot } from "../types";
+import type { FiatInfo, Settings, Snapshot, TradeStats } from "../types";
 
 export const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
@@ -59,6 +59,14 @@ export const api = {
 
   async testAlert(sound: string): Promise<void> {
     await invoke("test_alert", { sound });
+  },
+
+  async recordTrade(amountA: number, amountB: number): Promise<TradeStats> {
+    return invoke<TradeStats>("record_trade", { amountA, amountB });
+  },
+
+  async tradeStats(): Promise<TradeStats> {
+    return invoke<TradeStats>("trade_stats");
   },
 
   async setAppearance(theme: "system" | "light" | "dark"): Promise<void> {

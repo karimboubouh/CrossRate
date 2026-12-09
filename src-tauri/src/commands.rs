@@ -43,11 +43,7 @@ pub async fn save_settings(
     // (favourites, theme, threshold) must NOT re-arm the alert, otherwise the
     // same still-open crossing would notify a second time.
     if pair_changed {
-        {
-            let mut alert = state.alert.lock().await;
-            alert.active = false;
-            alert.since = None;
-        }
+        crate::signal::clear(&mut *state.alert.lock().await);
         *state.snapshot.write().await = None;
     }
 
@@ -64,6 +60,49 @@ pub async fn save_settings(
     // in the middle of a poll.
     state.wake.notify_one();
     Ok(validated)
+}
+
+/// Log a completed trade with CrossRate's current quote, so realised and
+/// quoted rates can be compared over time.
+#[tauri::command]
+pub async fn record_trade(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    amount_a: f64,
+    amount_b: f64,
+) -> Result<crate::trades::TradeStats, String> {
+    crate::trades::validate(amount_a, amount_b)?;
+    let settings = state.settings.read().await.clone();
+    let snapshot = state.snapshot.read().await.clone();
+    let live = snapshot.filter(|s| {
+        s.fiat_a == settings.fiat_a && s.fiat_b == settings.fiat_b && s.j.is_some()
+    });
+    let trade = crate::trades::Trade {
+        ts: now_ms(),
+        fiat_a: settings.fiat_a.clone(),
+        fiat_b: settings.fiat_b.clone(),
+        amount_a,
+        amount_b,
+        quoted_net: live
+            .as_ref()
+            .and_then(|s| s.j.map(|j| net_rate(&settings, j, amount_a))),
+        quoted_gross: live.as_ref().and_then(|s| s.j),
+        mid: live.as_ref().and_then(|s| s.mid),
+    };
+    let dir = settings_store::dir(&app);
+    crate::trades::append(&dir, &trade)?;
+    let all = crate::trades::load(&dir);
+    Ok(crate::trades::stats(&all, &settings.fiat_a, &settings.fiat_b))
+}
+
+#[tauri::command]
+pub async fn trade_stats(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<crate::trades::TradeStats, String> {
+    let settings = state.settings.read().await.clone();
+    let all = crate::trades::load(&settings_store::dir(&app));
+    Ok(crate::trades::stats(&all, &settings.fiat_a, &settings.fiat_b))
 }
 
 #[tauri::command]

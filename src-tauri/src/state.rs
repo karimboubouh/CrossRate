@@ -9,13 +9,7 @@ use tokio::sync::{Mutex, Notify, RwLock};
 
 pub const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
 
-/// Alert bookkeeping so we notify once per crossing.
-#[derive(Debug, Default)]
-pub struct AlertRuntime {
-    pub active: bool,
-    pub since: Option<i64>,
-    pub count: u32,
-}
+pub use crate::signal::AlertRuntime;
 
 pub struct AppState {
     pub settings: RwLock<Settings>,
@@ -26,6 +20,8 @@ pub struct AppState {
     pub wake: Notify,
     pub fx: RwLock<FxState>,
     pub alert: Mutex<AlertRuntime>,
+    /// Rolling rate history for the current pair (loaded lazily by the engine).
+    pub history: Mutex<crate::history::History>,
     /// Serialises settings writes so concurrent saves cannot interleave.
     pub save_lock: Mutex<()>,
     /// When the popup last hid itself because it lost focus (ms since epoch).
@@ -69,6 +65,7 @@ impl AppState {
             wake: Notify::new(),
             fx: RwLock::new(FxState::default()),
             alert: Mutex::new(AlertRuntime::default()),
+            history: Mutex::new(crate::history::History::default()),
             save_lock: Mutex::new(()),
             last_hidden_ms: std::sync::atomic::AtomicI64::new(0),
             last_shown_ms: std::sync::atomic::AtomicI64::new(0),

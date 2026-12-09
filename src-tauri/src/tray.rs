@@ -332,8 +332,10 @@ pub fn update(app: &AppHandle, snapshot: &Snapshot) {
         return;
     };
 
+    // The bar shows what you would actually receive per unit, after costs.
     let title = snapshot
-        .j
+        .j_net
+        .or(snapshot.j)
         .map(fmt_rate)
         .filter(|text| text != "-")
         .unwrap_or_default();
@@ -364,7 +366,7 @@ pub fn update(app: &AppHandle, snapshot: &Snapshot) {
         }
     }
 
-    let tooltip = match snapshot.j {
+    let tooltip = match snapshot.j_net.or(snapshot.j) {
         Some(j) => format!(
             "CrossRate · {} → {} · {}{}",
             snapshot.fiat_a,

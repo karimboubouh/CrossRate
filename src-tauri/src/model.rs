@@ -244,6 +244,24 @@ pub struct Settings {
     pub launch_at_login: bool,
     /// `system`, `light` or `dark`.
     pub theme: String,
+    /// All-in proportional cost of the round trip, in %: bank/transfer fees,
+    /// any Binance fee, FX or card spread you pay on top of the ad price.
+    /// The alert compares the rate *after* this cost to the target.
+    pub cost_pct: f64,
+    /// Fixed cost per round trip, in fiat B (e.g. an incoming-transfer fee).
+    pub fixed_cost_b: f64,
+    /// A live alert only clears once the net rate falls this many % below the
+    /// target, so a rate hovering around the target does not re-notify.
+    pub hysteresis_pct: f64,
+    /// Only alert when the current executable rate is in the top
+    /// (100 - peak_percentile)% of the last `history_days`. 0 disables.
+    pub peak_percentile: f64,
+    pub history_days: u32,
+    /// Skip opportunities that depend on a single advertisement.
+    pub require_robust: bool,
+    /// While an alert is live, notify again when the net rate improves by this
+    /// many % over the last notified rate. 0 disables.
+    pub renotify_step_pct: f64,
 }
 
 impl Default for Settings {
@@ -270,6 +288,13 @@ impl Default for Settings {
             outlier_pct: 3.0,
             launch_at_login: true,
             theme: "system".to_string(),
+            cost_pct: 0.0,
+            fixed_cost_b: 0.0,
+            hysteresis_pct: 0.15,
+            peak_percentile: 90.0,
+            history_days: 30,
+            require_robust: true,
+            renotify_step_pct: 0.5,
         }
     }
 }
@@ -323,6 +348,12 @@ impl Settings {
                 self.mid_override = None;
             }
         }
+        self.cost_pct = finite_or(self.cost_pct, 0.0).clamp(0.0, 20.0);
+        self.fixed_cost_b = finite_or(self.fixed_cost_b, 0.0).max(0.0);
+        self.hysteresis_pct = finite_or(self.hysteresis_pct, 0.15).clamp(0.0, 5.0);
+        self.peak_percentile = finite_or(self.peak_percentile, 90.0).clamp(0.0, 99.0);
+        self.history_days = self.history_days.clamp(1, crate::history::MAX_DAYS);
+        self.renotify_step_pct = finite_or(self.renotify_step_pct, 0.5).clamp(0.0, 10.0);
         self.buy_filters.sanitize();
         self.sell_filters.sanitize();
         self.favorite_buy_users.retain(|u| !u.trim().is_empty());
@@ -331,6 +362,28 @@ impl Settings {
         self.favorite_sell_users.dedup();
         Ok(self)
     }
+}
+
+fn finite_or(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        fallback
+    }
+}
+
+/// Fiat B actually received for `amount_a` of fiat A at gross cross rate `j`,
+/// after the configured proportional and fixed costs.
+pub fn net_received(settings: &Settings, j: f64, amount_a: f64) -> f64 {
+    amount_a * j * (1.0 - settings.cost_pct / 100.0) - settings.fixed_cost_b
+}
+
+/// Net rate (fiat B per fiat A, after costs) at a given trade size.
+pub fn net_rate(settings: &Settings, j: f64, amount_a: f64) -> f64 {
+    if amount_a <= 0.0 {
+        return j * (1.0 - settings.cost_pct / 100.0);
+    }
+    net_received(settings, j, amount_a) / amount_a
 }
 
 pub fn normalize_fiat(raw: &str) -> Option<String> {
@@ -428,11 +481,26 @@ pub struct Snapshot {
     pub fiat_b: String,
     pub buy: LegView,
     pub sell: LegView,
-    /// Implied cross rate: B per A.
+    /// Implied cross rate: B per A, before costs (best executable pair).
     pub j: Option<f64>,
-    /// Runner-up cross rate (best alternative pair, not just second ads).
+    /// Rate after the configured costs, at the quoted trade size. This is what
+    /// the alert compares with the target.
+    pub j_net: Option<f64>,
+    /// Trade size (fiat A) `j_net` was computed at.
+    pub quote_amount: f64,
+    /// Share (0..100) of the last `history_days` executable rates at or below `j`.
+    pub percentile: Option<f64>,
+    /// Gross rate at the configured peak percentile (the "top decile starts
+    /// here" line); `None` while history is too short.
+    pub peak_rate: Option<f64>,
+    /// Hours of history behind `percentile`.
+    pub history_hours: f64,
+    /// Whether the peak signal is satisfied (always true when disabled or
+    /// while history is still being collected).
+    pub peak_ok: bool,
+    /// Worst case of the best remaining pair if either chosen ad disappears.
     pub j_second: Option<f64>,
-    /// True when the alert depends on a single advertisement.
+    /// True when the opportunity depends on a single advertisement.
     pub fragile: bool,
     pub threshold: f64,
     pub mid: Option<f64>,
@@ -445,7 +513,7 @@ pub struct Snapshot {
     pub alert_since: Option<i64>,
     pub alert_count: u32,
     pub feasible: Feasible,
-    /// j >= threshold, regardless of size feasibility.
+    /// Net rate >= threshold, regardless of size feasibility.
     pub rate_met: bool,
     pub stale: bool,
     pub error: Option<String>,

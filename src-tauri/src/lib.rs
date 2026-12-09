@@ -7,9 +7,12 @@ mod commands;
 mod engine;
 mod filters;
 mod fx;
+mod history;
 mod model;
 mod settings;
+mod signal;
 mod state;
+mod trades;
 mod tray;
 mod util;
 
@@ -36,6 +39,8 @@ pub fn run() {
             commands::set_appearance,
             commands::get_accent,
             commands::app_version,
+            commands::record_trade,
+            commands::trade_stats,
         ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -120,13 +125,14 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("failed to build CrossRate")
-        .run(|app, event| match event {
+        .run(|_app, event| match event {
             // macOS calls applicationShouldHandleReopen when the app is
             // activated with no visible windows — that is what happens when the
             // user clicks a CrossRate notification.
+            #[cfg(target_os = "macos")]
             tauri::RunEvent::Reopen { .. } => {
                 crate::util::log_line("reopen -> showing popup");
-                tray::show_popup(app);
+                tray::show_popup(_app);
             }
             tauri::RunEvent::ExitRequested { api, code, .. } => {
                 // Closing the popup must not quit a menu bar app.

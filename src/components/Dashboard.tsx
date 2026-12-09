@@ -32,7 +32,7 @@ function RateGauge({ j, threshold, mid }: { j: number | null; threshold: number;
           <div
             className="gauge-mark mid"
             style={{ left: `${pos(mid)}%` }}
-            title={`Bank / mid-market ${fmtRate(mid)}`}
+            title={`Mid-market ${fmtRate(mid)} (a bank or remittance service pays less)`}
           />
         ) : null}
         <div
@@ -44,7 +44,7 @@ function RateGauge({ j, threshold, mid }: { j: number | null; threshold: number;
       <div className="gauge-legend">
         <span className="item">
           <span className="swatch" style={{ background: "var(--label-3)" }} />
-          bank {fmtRate(mid)}
+          mid {fmtRate(mid)}
         </span>
         <span className="item">
           <span className="swatch" style={{ background: "var(--label)" }} />
@@ -246,12 +246,17 @@ export function Dashboard({
   const alert = (snapshot?.alertActive ?? false) && !stale;
   const rateMet = snapshot?.rateMet ?? false;
   const noSize = rateMet && snapshot?.feasible && !snapshot.feasible.ok;
+  const executable = rateMet && snapshot?.feasible.ok === true;
+  const waitingFragile = executable && !alert && snapshot?.fragile === true && settings.requireRobust;
+  const waitingPeak = executable && !alert && !waitingFragile && snapshot.peakOk === false;
+  const hasCosts = settings.costPct > 0 || settings.fixedCostB > 0;
+  const rate = snapshot?.jNet ?? snapshot?.j ?? null;
 
   const statusClass = stale
     ? "status warn"
     : alert
       ? "status active"
-      : noSize
+      : noSize || waitingFragile || waitingPeak
         ? "status warn"
         : "status";
   const statusText = stale
@@ -260,7 +265,11 @@ export function Dashboard({
       ? "Alert active"
       : noSize
         ? "Rate met · no size"
-        : snapshot?.j == null
+        : waitingFragile
+          ? "Rate met · fragile"
+          : waitingPeak
+            ? "Rate met · not a peak"
+            : snapshot?.j == null
           ? "No data"
           : "Below threshold";
 
@@ -270,16 +279,23 @@ export function Dashboard({
     snapshot?.feasible.ok === true
       ? Math.min(Math.max(wanted, snapshot.feasible.aMin), snapshot.feasible.aMax)
       : wanted;
+  // Raised to the smallest ticket = "Minimum"; cut to the largest = "Up to".
   const sizeQuote =
     snapshot?.feasible.ok !== true || Math.abs(refSize - wanted) <= 0.5
       ? "exact"
       : refSize > wanted
-        ? "capped"
-        : "floored";
+        ? "floored"
+        : "capped";
   const gain =
-    snapshot && !stale && snapshot.j != null && snapshot.mid != null
-      ? refSize * (snapshot.j - snapshot.mid)
+    snapshot && !stale && rate != null && snapshot.mid != null
+      ? refSize * (rate - snapshot.mid)
       : null;
+  const rankText =
+    snapshot?.percentile != null
+      ? `Top ${Math.max(1, Math.round(100 - snapshot.percentile))}%`
+      : snapshot && snapshot.historyHours > 0
+        ? `learning · ${Math.floor(snapshot.historyHours)}h`
+        : "–";
 
   const buyLeg = snapshot?.buy;
   const sellLeg = snapshot?.sell;
@@ -309,11 +325,14 @@ export function Dashboard({
         <div className="hero-top">
           <div>
             <div className="hero-label">
-              {settings.fiatA} → {settings.fiatB} · P2P rate
+              {settings.fiatA} → {settings.fiatB} · {hasCosts ? "P2P rate after costs" : "P2P rate"}
             </div>
             <div className="hero-value">
-              <span className={`hero-j num${snapshot?.j == null ? " none" : ""}`}>
-                {fmtRate(snapshot?.j ?? null)}
+              <span
+                className={`hero-j num${rate == null ? " none" : ""}`}
+                title={hasCosts && snapshot?.j != null ? `Before costs ${fmtRate(snapshot.j)}` : undefined}
+              >
+                {fmtRate(rate)}
               </span>
               <span className="hero-unit">{settings.fiatB}/{settings.fiatA}</span>
             </div>
@@ -325,21 +344,30 @@ export function Dashboard({
         </div>
 
         <RateGauge
-          j={snapshot?.j ?? null}
+          j={rate}
           threshold={snapshot?.threshold ?? settings.threshold}
           mid={snapshot?.mid ?? null}
         />
 
         <div className="hero-facts">
           <div className="fact">
-            <div className="fact-k">vs bank</div>
+            <div className="fact-k">vs mid</div>
             <div className={`fact-v num ${(snapshot?.spreadPct ?? 0) >= 0 ? "green" : "amber"}`}>
               {fmtPct(snapshot?.spreadPct)}
             </div>
           </div>
           <div className="fact">
-            <div className="fact-k">Your target</div>
-            <div className="fact-v num">{fmtRate(snapshot?.threshold ?? settings.threshold)}</div>
+            <div className="fact-k">{settings.historyDays}-day rank</div>
+            <div
+              className={`fact-v num${snapshot?.peakOk === false ? "" : snapshot?.percentile != null ? " green" : ""}`}
+              title={
+                snapshot?.peakRate != null
+                  ? `Top ${100 - settings.peakPercentile}% starts at ${fmtRate(snapshot.peakRate)} before costs`
+                  : "Ranking starts after a day of history"
+              }
+            >
+              {rankText}
+            </div>
           </div>
           <div className="fact">
             <div className="fact-k">Tradable size</div>
@@ -372,8 +400,9 @@ export function Dashboard({
         <div className="banner warn">
           <span className="banner-icon">!</span>
           <span>
-            <b>Fragile alert</b> — only one offer pair is this good. If either ad
-            disappears, it closes.
+            <b>Fragile</b> — this rate rests on a single ad. If it disappears, the best
+            remaining pair is {fmtRate(snapshot.jSecond)}.
+            {settings.requireRobust ? " No alert until it is backed by more than one ad." : ""}
           </span>
         </div>
       ) : null}
@@ -387,7 +416,7 @@ export function Dashboard({
         </div>
       ) : null}
 
-      {gain != null && snapshot?.j != null ? (
+      {gain != null && rate != null ? (
         <div className={`banner ${alert ? "green" : gain >= 0 ? "warn" : "err"}`}>
           <span className="banner-icon">{gain >= 0 ? "↗" : "↘"}</span>
           <span>
@@ -395,15 +424,16 @@ export function Dashboard({
               {sizeQuote === "capped" ? "Up to " : sizeQuote === "floored" ? "Minimum " : ""}
               {fmtGrouped(refSize)} {settings.fiatA}
             </b>{" "}
-            buys <b>{fmtGrouped(refSize * snapshot.j)} {settings.fiatB}</b> at the P2P rate —{" "}
+            buys <b>{fmtGrouped(refSize * rate)} {settings.fiatB}</b>
+            {hasCosts ? " after costs" : " at the P2P rate"} —{" "}
             {gain >= 0 ? (
               <>
-                <b>+{fmtGrouped(gain)} {settings.fiatB}</b> versus the bank
-                {alert ? "." : ", but below your target."}
+                <b>+{fmtGrouped(gain)} {settings.fiatB}</b> versus mid-market
+                {alert || rateMet ? "." : ", but below your target."}
               </>
             ) : (
               <>
-                <b>{fmtGrouped(Math.abs(gain))} {settings.fiatB} less</b> than the bank rate
+                <b>{fmtGrouped(Math.abs(gain))} {settings.fiatB} less</b> than mid-market
                 right now.
               </>
             )}

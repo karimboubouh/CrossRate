@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import type { FiatInfo, LegSide, PublisherFilter, Settings, SideFilters } from "../types";
+import type { FiatInfo, LegSide, PublisherFilter, Settings, SideFilters, TradeStats } from "../types";
 import { api, SOUNDS } from "../lib/api";
-import { prettyPayType } from "../lib/format";
+import { fmtGrouped, fmtPct, fmtRate, prettyPayType } from "../lib/format";
 import { FiatPicker } from "./FiatPicker";
 import { Field, NumField, Section, Segmented, Toggle } from "./ui";
 import { ArrowRightIcon, BackIcon, SwapIcon } from "./icons";
@@ -26,6 +26,66 @@ const PUBLISHER_OPTIONS: { value: PublisherFilter; label: string }[] = [
 /** 0.905 renders as "90.5" instead of being rounded to "91". */
 function pctValue(rate: number): number {
   return Math.round(rate * 10_000) / 100;
+}
+
+/** Log completed trades to compare what you received with what was quoted. */
+function TradeJournal({ fiatA, fiatB }: { fiatA: string; fiatB: string }) {
+  const [amountA, setAmountA] = useState(0);
+  const [amountB, setAmountB] = useState(0);
+  const [stats, setStats] = useState<TradeStats | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .tradeStats()
+      .then((next) => {
+        if (!cancelled) setStats(next);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [fiatA, fiatB]);
+
+  const valid = amountA > 0 && amountB > 0;
+  const record = async () => {
+    if (!valid) return;
+    try {
+      setStats(await api.recordTrade(amountA, amountB));
+      setStatus(`Logged: ${fmtRate(amountB / amountA)} ${fiatB}/${fiatA}`);
+      setAmountA(0);
+      setAmountB(0);
+    } catch (error) {
+      setStatus(String(error));
+    }
+  };
+
+  return (
+    <Section title="Trade journal">
+      <Field label={`${fiatA} spent`}>
+        <NumField value={amountA} onChange={setAmountA} step={100} min={0} />
+      </Field>
+      <Field label={`${fiatB} received`} hint="What actually landed in your account">
+        <NumField value={amountB} onChange={setAmountB} step={100} min={0} />
+      </Field>
+      <Field label="" hint="Saved with the rate CrossRate quotes right now">
+        <button type="button" className="btn ghost small" disabled={!valid} onClick={() => void record()}>
+          Log trade
+        </button>
+      </Field>
+      <div className="field-hint" style={{ paddingTop: 6 }}>
+        {status ? `${status}. ` : ""}
+        {stats && stats.count > 0
+          ? `${stats.count} trade${stats.count === 1 ? "" : "s"} · ${fmtGrouped(stats.totalA)} ${fiatA} → ${fmtGrouped(stats.totalB)} ${fiatB} · average ${fmtRate(stats.realizedRate)}` +
+            (stats.slippagePct != null ? ` · ${fmtPct(stats.slippagePct)} vs quoted` : "") +
+            (stats.gainVsMidB != null
+              ? ` · ${stats.gainVsMidB >= 0 ? "+" : "−"}${fmtGrouped(Math.abs(stats.gainVsMidB))} ${fiatB} vs mid-market`
+              : "")
+          : "No trades logged yet. Logging real fills shows how far quotes are from what you receive, so you can set your costs honestly."}
+      </div>
+    </Section>
+  );
 }
 
 function sideKey(side: LegSide): "buyFilters" | "sellFilters" {
@@ -257,6 +317,20 @@ export function SettingsPanel({
     if (!Number.isFinite(draft.outlierPct) || draft.outlierPct < 0 || draft.outlierPct > 50) {
       list.push("Outlier warning must be between 0 and 50%.");
     }
+    if (!(draft.costPct >= 0 && draft.costPct <= 20)) list.push("Costs must be between 0 and 20%.");
+    if (!(draft.fixedCostB >= 0)) list.push("Fixed cost cannot be negative.");
+    if (!(draft.hysteresisPct >= 0 && draft.hysteresisPct <= 5)) {
+      list.push("Clear margin must be between 0 and 5%.");
+    }
+    if (!(draft.peakPercentile >= 0 && draft.peakPercentile <= 99)) {
+      list.push("Peak percentile must be between 0 (off) and 99.");
+    }
+    if (!(draft.historyDays >= 1 && draft.historyDays <= 90)) {
+      list.push("History window must be between 1 and 90 days.");
+    }
+    if (!(draft.renotifyStepPct >= 0 && draft.renotifyStepPct <= 10)) {
+      list.push("Improvement step must be between 0 (off) and 10%.");
+    }
     for (const label of ["Buy", "Sell"] as const) {
       const band =
         label === "Buy"
@@ -346,7 +420,7 @@ export function SettingsPanel({
             <Section title="Alert threshold">
               <Field
                 label="Threshold R"
-                hint={`Alert when 1 ${draft.fiatA} buys at least this many ${draft.fiatB}`}
+                hint={`Alert when 1 ${draft.fiatA} buys at least this many ${draft.fiatB}, after costs`}
               >
                 <NumField
                   value={draft.threshold}
@@ -375,6 +449,35 @@ export function SettingsPanel({
                   min={0}
                   max={50}
                   pct
+                />
+              </Field>
+            </Section>
+
+            <Section title="Costs">
+              <Field
+                label="All-in costs"
+                hint="Bank and transfer fees, any Binance fee or spread, as % of the trade"
+              >
+                <NumField
+                  value={draft.costPct}
+                  onChange={(costPct) => patch({ costPct })}
+                  step={0.1}
+                  min={0}
+                  max={20}
+                  invalid={!(draft.costPct >= 0 && draft.costPct <= 20)}
+                  pct
+                />
+              </Field>
+              <Field
+                label={`Fixed cost (${draft.fiatB})`}
+                hint={`Per round trip, e.g. an incoming-transfer fee in ${draft.fiatB}`}
+              >
+                <NumField
+                  value={draft.fixedCostB}
+                  onChange={(fixedCostB) => patch({ fixedCostB })}
+                  step={5}
+                  min={0}
+                  invalid={!(draft.fixedCostB >= 0)}
                 />
               </Field>
             </Section>
@@ -453,6 +556,8 @@ export function SettingsPanel({
               </span>
             </div>
 
+            <TradeJournal fiatA={draft.fiatA} fiatB={draft.fiatB} />
+
             <Section title="Favorite users">
               <Field label={`Buy-side favorites · ${draft.fiatA}`} hint="Star an offer in the popup to add it">
                 <button type="button" className="btn ghost small" onClick={() => clearFavorites("buy")}>
@@ -523,6 +628,68 @@ export function SettingsPanel({
               </Field>
             </Section>
 
+            <Section title="Timing">
+              <Field
+                label="Only near the top"
+                hint="Alert only when the rate is in this percentile of recent history (0 = off)"
+              >
+                <NumField
+                  value={draft.peakPercentile}
+                  onChange={(peakPercentile) => patch({ peakPercentile })}
+                  step={5}
+                  min={0}
+                  max={99}
+                  invalid={!(draft.peakPercentile >= 0 && draft.peakPercentile <= 99)}
+                  pct
+                />
+              </Field>
+              <Field label="History window" hint="Days of rates the percentile compares against">
+                <NumField
+                  value={draft.historyDays}
+                  onChange={(historyDays) => patch({ historyDays: Math.round(historyDays) })}
+                  step={1}
+                  min={1}
+                  max={90}
+                  invalid={!(draft.historyDays >= 1 && draft.historyDays <= 90)}
+                  pct
+                />
+              </Field>
+              <Field
+                label="Skip fragile"
+                hint="Ignore rates that vanish if a single ad disappears"
+              >
+                <Toggle
+                  on={draft.requireRobust}
+                  onChange={(requireRobust) => patch({ requireRobust })}
+                />
+              </Field>
+              <Field label="Clear margin" hint="A live alert ends only this far below the target">
+                <NumField
+                  value={draft.hysteresisPct}
+                  onChange={(hysteresisPct) => patch({ hysteresisPct })}
+                  step={0.05}
+                  min={0}
+                  max={5}
+                  invalid={!(draft.hysteresisPct >= 0 && draft.hysteresisPct <= 5)}
+                  pct
+                />
+              </Field>
+              <Field
+                label="Notify if it improves by"
+                hint="One more alert when a live rate climbs this much further (0 = off)"
+              >
+                <NumField
+                  value={draft.renotifyStepPct}
+                  onChange={(renotifyStepPct) => patch({ renotifyStepPct })}
+                  step={0.1}
+                  min={0}
+                  max={10}
+                  invalid={!(draft.renotifyStepPct >= 0 && draft.renotifyStepPct <= 10)}
+                  pct
+                />
+              </Field>
+            </Section>
+
             <Section title="Sound">
               <Field label="Alert sound">
                 <select
@@ -557,8 +724,11 @@ export function SettingsPanel({
                 />
               </Field>
               <div className="field-hint" style={{ paddingTop: 6 }}>
-                Alerts fire once when the cross rate crosses above R, then stay quiet
-                until it drops below R again.
+                An alert fires once when the rate after costs clears R with a tradable
+                size{draft.peakPercentile > 0 ? ` and sits in the top ${100 - draft.peakPercentile}% of the last ${draft.historyDays} days` : ""}.
+                It stays quiet until the rate falls {draft.hysteresisPct}% below R, except
+                for one extra alert if the rate improves by {draft.renotifyStepPct}% or more.
+                Until a day of history exists, the target alone decides.
               </div>
             </Section>
           </>
