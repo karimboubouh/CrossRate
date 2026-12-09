@@ -211,6 +211,16 @@ pnpm app:build     # release bundle: .app and .dmg
 
 `pnpm app:build` writes the bundles to `src-tauri/target/release/bundle/` (`macos/CrossRate.app` and `dmg/CrossRate_0.1.0_*.dmg`). The first `cargo build` can take 6–10 minutes while dependencies compile; later builds are incremental.
 
+To check the live numbers end to end (Binance P2P + FX, default AED → MAD settings, bait
+ads removed, pair matching, executable size) without launching the app:
+
+```bash
+cd src-tauri && cargo test --lib live_ -- --ignored --nocapture
+```
+
+Binance blocks P2P requests from some networks and regions (HTTP 451 / 403); run it from
+the same connection the app will use.
+
 Other useful scripts: `pnpm build` type-checks and builds the frontend only, `pnpm dev` runs the Vite dev server on its own (in a plain browser the UI runs against development-only preview fixtures, which are not part of the shipped app).
 
 ### Sandbox / custom cache locations

@@ -283,10 +283,13 @@ async fn fetch_leg(client: &reqwest::Client, settings: &Settings, side: LegSide)
         filters::dedupe_by_user(&mut collected);
     }
 
+    // Bait ads (priced far from the book median) are never shown or used.
+    collected.retain(|offer| !offer.suspicious);
+
     // Keep a deeper candidate set than the UI shows: the best individually
     // priced ads are not always the ones that can be paired at a tradable size.
     let passed = collected.len();
-    let best = collected.iter().find(|offer| !offer.suspicious).cloned();
+    let best = collected.first().cloned();
     let offers: Vec<Offer> = collected.into_iter().take(MAX_CANDIDATES).collect();
 
     LegView {
@@ -1367,5 +1370,77 @@ mod poll_tests {
         );
         merge_stale(&mut failed, Some(&good));
         assert!(failed.j.is_none(), "old pair's rate must not be reused");
+    }
+}
+
+/// Live end-to-end check against Binance P2P and the FX API, with the default
+/// settings: run with `cargo test --lib live_pipeline -- --ignored --nocapture`
+/// from a network that can reach Binance (it is blocked in some regions).
+#[cfg(test)]
+mod live_pipeline {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_pipeline_default_settings() {
+        let http = reqwest::Client::builder()
+            .user_agent(crate::state::USER_AGENT)
+            .build()
+            .unwrap();
+        let settings = Settings::default();
+        let (buy, sell) = tokio::join!(
+            fetch_leg(&http, &settings, LegSide::Buy),
+            fetch_leg(&http, &settings, LegSide::Sell)
+        );
+        assert!(buy.error.is_none(), "buy leg: {:?}", buy.error);
+        assert!(sell.error.is_none(), "sell leg: {:?}", sell.error);
+        assert!(buy.offers.iter().all(|o| !o.suspicious), "bait ad in buy list");
+        assert!(sell.offers.iter().all(|o| !o.suspicious), "bait ad in sell list");
+        // Buy leg: cheapest AED per USDT first. Sell leg: most MAD per USDT first.
+        assert!(buy.offers.windows(2).all(|w| w[0].price <= w[1].price));
+        assert!(sell.offers.windows(2).all(|w| w[0].price >= w[1].price));
+
+        let (buy, sell) = resolve_pair(buy, sell, &settings);
+        let mid = fx::fetch_mid(&http, &settings.fiat_a, &settings.fiat_b).await.ok();
+        let snap = compose(&settings, 1, buy, sell, mid, "live".into(), 0, 0, now_ms());
+
+        let show = |o: &Option<Offer>| {
+            o.as_ref()
+                .map(|o| {
+                    format!(
+                        "{} @ {:.3} ({:.0}% / {} orders, {}–{} fiat, {:.0} USDT left)",
+                        o.nickname,
+                        o.price,
+                        o.completion_rate * 100.0,
+                        o.month_orders,
+                        o.min_amount,
+                        o.max_amount,
+                        o.available_usdt
+                    )
+                })
+                .unwrap_or_else(|| "-".into())
+        };
+        println!("buy  {}: {} passed of {} fetched", snap.buy.fiat, snap.buy.passed, snap.buy.fetched);
+        println!("     best {}", show(&snap.buy.best));
+        println!("sell {}: {} passed of {} fetched", snap.sell.fiat, snap.sell.passed, snap.sell.fetched);
+        println!("     best {}", show(&snap.sell.best));
+        println!(
+            "rate {:?} MAD/AED · mid {:?} · vs mid {:?}% · executable {} ({:.0}–{:.0} AED){} · fragile {} · worst-case {:?}",
+            snap.j.map(|j| (j * 10_000.0).round() / 10_000.0),
+            mid,
+            snap.spread_pct.map(|p| (p * 100.0).round() / 100.0),
+            snap.feasible.ok,
+            snap.feasible.a_min,
+            snap.feasible.a_max,
+            if snap.feasible.ok { String::new() } else { format!(" [{}]", snap.feasible.reason) },
+            snap.fragile,
+            snap.j_second,
+        );
+
+        let j = snap.j.expect("no rate from the live book");
+        assert!(j > 2.0 && j < 4.0, "AED->MAD cross rate looks wrong: {j}");
+        if let Some(mid) = mid {
+            assert!((j / mid - 1.0).abs() < 0.30, "rate {j} too far from mid {mid}");
+        }
     }
 }
