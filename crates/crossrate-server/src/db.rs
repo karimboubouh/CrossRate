@@ -348,6 +348,9 @@ impl Db {
                 active: row.get::<i64, _>("active") != 0,
                 since: row.get("since"),
                 count: row.get::<i64, _>("count") as u32,
+                // Not persisted: after a restart the next "improved" step is
+                // measured from the next fresh alert.
+                notified_net: None,
             })
             .unwrap_or_default())
     }

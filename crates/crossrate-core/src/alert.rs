@@ -1,6 +1,6 @@
 //! Alert copy generation, shared by desktop notifications, APNs and FCM.
 
-use crate::model::{Settings, Snapshot};
+use crate::model::{net_received, Feasible, Settings, Snapshot};
 use crate::util::{fmt_amount_grouped, fmt_rate};
 
 /// How the quoted size relates to what the user configured.
@@ -16,10 +16,10 @@ pub enum SizeQuote {
 
 /// The size to quote: the user's configured amount, clamped into the window
 /// that is actually tradable right now.
-pub fn quoted_amount(settings: &Settings, snapshot: &Snapshot) -> (f64, SizeQuote) {
+pub fn quoted_amount_for(settings: &Settings, feasible: &Feasible) -> (f64, SizeQuote) {
     let want = settings.notify_amount.max(1.0);
-    if snapshot.feasible.ok {
-        let (low, high) = (snapshot.feasible.a_min, snapshot.feasible.a_max);
+    if feasible.ok {
+        let (low, high) = (feasible.a_min, feasible.a_max);
         if high >= low && high > 0.0 {
             if want > high {
                 return (high, SizeQuote::Capped);
@@ -32,6 +32,10 @@ pub fn quoted_amount(settings: &Settings, snapshot: &Snapshot) -> (f64, SizeQuot
     (want, SizeQuote::Exact)
 }
 
+pub fn quoted_amount(settings: &Settings, snapshot: &Snapshot) -> (f64, SizeQuote) {
+    quoted_amount_for(settings, &snapshot.feasible)
+}
+
 fn quote_prefix(quote: SizeQuote) -> &'static str {
     match quote {
         SizeQuote::Exact => "",
@@ -40,48 +44,73 @@ fn quote_prefix(quote: SizeQuote) -> &'static str {
     }
 }
 
-/// Alert copy. Leads with the P2P rate, then the money at the configured size.
-/// Deliberately avoids internal vocabulary: no "j", no "R".
+/// Alert copy for a fresh alert.
 pub fn alert_text(snapshot: &Snapshot, settings: &Settings) -> (String, String) {
+    alert_text_for(snapshot, settings, false)
+}
+
+/// Alert copy. Leads with the rate you actually get (after costs), then the
+/// money at the configured size, how unusual the rate is, and the edge over
+/// mid-market. Deliberately avoids internal vocabulary: no "j", no "R".
+pub fn alert_text_for(
+    snapshot: &Snapshot,
+    settings: &Settings,
+    improved: bool,
+) -> (String, String) {
     let a = &settings.fiat_a;
     let b = &settings.fiat_b;
-    let rate = snapshot.j.unwrap_or(0.0);
-    let title = format!("{a} → {b} · {}", fmt_rate(rate));
-
+    let gross = snapshot.j.unwrap_or(0.0);
     let (amount, quote) = quoted_amount(settings, snapshot);
-    let lead = quote_prefix(quote);
-    let received = amount * rate;
+    let has_costs = settings.cost_pct > 0.0 || settings.fixed_cost_b > 0.0;
+    let received = if gross > 0.0 {
+        net_received(settings, gross, amount)
+    } else {
+        0.0
+    };
+    let rate = if amount > 0.0 { received / amount } else { 0.0 };
 
-    let body = match snapshot.mid {
+    let title = if improved {
+        format!("{a} → {b} · {} — improved", fmt_rate(rate))
+    } else {
+        format!("{a} → {b} · {}", fmt_rate(rate))
+    };
+
+    let mut body = format!(
+        "{}{} {} buys {} {}{}",
+        quote_prefix(quote),
+        fmt_amount_grouped(amount),
+        a,
+        fmt_amount_grouped(received),
+        b,
+        if has_costs { " after costs" } else { "" },
+    );
+    match snapshot.mid {
         Some(mid) if mid > 0.0 => {
-            let at_bank = amount * mid;
-            let gain = received - at_bank;
+            let gain = received - amount * mid;
             let pct = (rate / mid - 1.0) * 100.0;
-            format!(
-                "{}{} {} buys {} {}. Bank rate {} — {} {} ({:+.1}%) better.",
-                lead,
-                fmt_amount_grouped(amount),
-                a,
-                fmt_amount_grouped(received),
-                b,
+            body.push_str(&format!(
+                ". Mid-market {} — {} {} ({:+.1}%) {}.",
                 fmt_rate(mid),
                 signed_amount(gain),
                 b,
-                pct
-            )
+                pct,
+                if gain >= 0.0 { "better" } else { "worse" }
+            ));
         }
-        _ => format!(
-            "{}{} {} buys {} {} at {} {} per {}.",
-            lead,
-            fmt_amount_grouped(amount),
-            a,
-            fmt_amount_grouped(received),
-            b,
-            fmt_rate(rate),
-            b,
-            a
-        ),
-    };
+        _ => body.push_str(&format!(" at {} {} per {}.", fmt_rate(rate), b, a)),
+    }
+
+    if let Some(pct) = snapshot.percentile {
+        let top = (100.0 - pct).max(1.0);
+        body.push_str(&format!(
+            " Top {:.0}% of the last {} days.",
+            top, settings.history_days
+        ));
+    }
+
+    if snapshot.fragile {
+        body.push_str(" Rests on a single ad.");
+    }
 
     (title, body)
 }
@@ -152,15 +181,28 @@ mod copy_tests {
         // 10.752 / 3.691 = 2.9130 MAD per AED
         let buy = leg(LegSide::Buy, "AED", vec![offer(3.691)]);
         let sell = leg(LegSide::Sell, "MAD", vec![offer(10.752)]);
-        let snapshot = compose(&settings, 1, buy, sell, Some(2.726018), "manual".into(), 0, 0, 0);
+        let snapshot = compose(
+            &settings,
+            1,
+            buy,
+            sell,
+            Some(2.726018),
+            "manual".into(),
+            0,
+            0,
+            0,
+        );
 
         let (title, body) = alert_text(&snapshot, &settings);
         assert_eq!(title, "AED → MAD · 2.913");
         assert!(body.contains("10,000 AED buys 29,130 MAD"), "{body}");
-        assert!(body.contains("Bank rate 2.726"), "{body}");
+        assert!(body.contains("Mid-market 2.726"), "{body}");
         assert!(body.contains("+1,870 MAD"), "{body}");
         assert!(body.contains("+6.9%"), "{body}");
-        assert!(!title.contains('j') && !body.contains("R "), "no internal jargon: {title} / {body}");
+        assert!(
+            !title.contains('j') && !body.contains("R "),
+            "no internal jargon: {title} / {body}"
+        );
     }
 
     #[test]
@@ -181,7 +223,7 @@ mod copy_tests {
         let (title, body) = alert_text(&snapshot, &settings);
         assert_eq!(title, "AED → MAD · 2.913");
         assert!(body.contains("1,000 AED buys 2,913 MAD"), "{body}");
-        assert!(!body.contains("Bank"), "{body}");
+        assert!(!body.contains("Mid-market"), "{body}");
     }
 }
 
@@ -246,7 +288,17 @@ mod quoting_tests {
         let settings = base_settings(5_000.0);
         let buy = leg(LegSide::Buy, "AED", vec![offer(3.69, 1_000.0, 50_000.0)]);
         let sell = leg(LegSide::Sell, "MAD", vec![offer(10.85, 1_000.0, 100_000.0)]);
-        let snapshot = compose(&settings, 1, buy, sell, Some(2.726), "manual".into(), 0, 0, 0);
+        let snapshot = compose(
+            &settings,
+            1,
+            buy,
+            sell,
+            Some(2.726),
+            "manual".into(),
+            0,
+            0,
+            0,
+        );
 
         let (amount, quote) = quoted_amount(&settings, &snapshot);
         assert_eq!(quote, SizeQuote::Exact);
@@ -259,7 +311,17 @@ mod quoting_tests {
         let settings = base_settings(100_000.0);
         let buy = leg(LegSide::Buy, "AED", vec![offer(3.69, 1_000.0, 50_000.0)]);
         let sell = leg(LegSide::Sell, "MAD", vec![offer(10.85, 1_000.0, 100_000.0)]);
-        let snapshot = compose(&settings, 1, buy, sell, Some(2.726), "manual".into(), 0, 0, 0);
+        let snapshot = compose(
+            &settings,
+            1,
+            buy,
+            sell,
+            Some(2.726),
+            "manual".into(),
+            0,
+            0,
+            0,
+        );
         assert!(snapshot.feasible.ok, "{}", snapshot.feasible.reason);
 
         let (amount, quote) = quoted_amount(&settings, &snapshot);
@@ -276,8 +338,22 @@ mod quoting_tests {
         // Ask for 100 AED, but the sell ad will not take less than ~2,000 AED.
         let settings = base_settings(100.0);
         let buy = leg(LegSide::Buy, "AED", vec![offer(3.69, 100.0, 500_000.0)]);
-        let sell = leg(LegSide::Sell, "MAD", vec![offer(10.85, 21_700.0, 500_000.0)]);
-        let snapshot = compose(&settings, 1, buy, sell, Some(2.726), "manual".into(), 0, 0, 0);
+        let sell = leg(
+            LegSide::Sell,
+            "MAD",
+            vec![offer(10.85, 21_700.0, 500_000.0)],
+        );
+        let snapshot = compose(
+            &settings,
+            1,
+            buy,
+            sell,
+            Some(2.726),
+            "manual".into(),
+            0,
+            0,
+            0,
+        );
         assert!(snapshot.feasible.ok, "{}", snapshot.feasible.reason);
 
         let (amount, quote) = quoted_amount(&settings, &snapshot);
@@ -295,16 +371,28 @@ mod quoting_tests {
         let buy = leg(
             LegSide::Buy,
             "AED",
-            vec![offer(3.60, 1.0, 50.0), offer(3.70, 1_000.0, 50_000.0), offer(4.20, 1_000.0, 50_000.0)],
+            vec![
+                offer(3.60, 1.0, 50.0),
+                offer(3.70, 1_000.0, 50_000.0),
+                offer(4.20, 1_000.0, 50_000.0),
+            ],
         );
-        let sell = leg(LegSide::Sell, "MAD", vec![offer(10.85, 1_000.0, 100_000.0)]);
+        let sell = leg(
+            LegSide::Sell,
+            "MAD",
+            vec![
+                offer(10.85, 1_000.0, 100_000.0),
+                offer(10.80, 1_000.0, 100_000.0),
+            ],
+        );
         let (mut buy, mut sell) = (buy, sell);
         buy.best = buy.offers.get(1).cloned();
         sell.best = sell.offers.first().cloned();
 
         let snapshot = compose(&settings, 1, buy, sell, None, "unavailable".into(), 0, 0, 0);
-        // Best alternative swaps in the ad AFTER the chosen one (4.20), giving
-        // 10.85/4.20 = 2.583.
+        // Without the chosen buy ad, the 3.60 ad still cannot trade the size, so
+        // the fallback is 10.85/4.20 = 2.583 (worse than losing the sell ad:
+        // 10.80/3.70 = 2.919).
         let alternative = snapshot.j_second.expect("runner-up expected");
         assert!((alternative - 2.583).abs() < 0.01, "alt={alternative}");
     }

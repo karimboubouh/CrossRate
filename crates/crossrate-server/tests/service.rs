@@ -80,15 +80,22 @@ fn offer(user: &str, price: f64) -> Offer {
 }
 
 fn leg(side: LegSide, fiat: &str, price: f64) -> LegView {
-    let offer = offer(if side == LegSide::Buy { "buyer" } else { "seller" }, price);
+    // Two ads a hair apart, so a crossing survives losing either one (the
+    // default alert skips opportunities that rest on a single ad).
+    let (name, backup, backup_price) = if side == LegSide::Buy {
+        ("buyer", "buyer-2", price * 1.001)
+    } else {
+        ("seller", "seller-2", price * 0.999)
+    };
+    let offer = offer(name, price);
     LegView {
         side,
         fiat: fiat.to_string(),
         best: Some(offer.clone()),
-        offers: vec![offer],
-        fetched: 1,
-        passed: 1,
-        total: 1,
+        offers: vec![offer, self::offer(backup, backup_price)],
+        fetched: 2,
+        passed: 2,
+        total: 2,
         error: None,
         pay_methods: vec!["BANK".to_string()],
     }

@@ -14,6 +14,7 @@ mod engine;
 mod remote;
 mod settings;
 mod state;
+mod trades;
 #[cfg(desktop)]
 mod tray;
 mod util;
@@ -67,6 +68,8 @@ pub fn run() {
             remote::register_push,
             #[cfg(mobile)]
             remote::enroll_ntfy,
+            commands::record_trade,
+            commands::trade_stats,
         ])
         .setup(|app| {
             #[cfg(desktop)]
